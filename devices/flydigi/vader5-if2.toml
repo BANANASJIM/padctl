@@ -13,8 +13,9 @@ block_kernel_drivers = ["xpad"]
 # only the virtual Elite pad. Only xpad is blocked at udev — hid_generic/usbhid
 # must keep binding so a hidraw node exists for discovery before padctl claims
 # it. Older firmware has the vendor channel on IF1 (vader5.toml); padctl
-# picks between the two by the device's USB layout. The report and init ACK
-# path on EP 0x83 are inferred from issue #526, not yet confirmed on hardware.
+# picks between the two by the device's USB layout. Input streaming on EP 0x83
+# is confirmed on hardware; "Allow third-party apps to take over" must be
+# enabled in Flydigi Space Station for this firmware to stream.
 [[device.interface]]
 id = 2
 class = "vendor"   # EP3 IN extended input, EP6 OUT config commands
@@ -42,17 +43,18 @@ interface = 2
 report_size = 32
 commands = [
     "5aa5 0102 03",
-    "5aa5 a102 a3",
-    "5aa5 0202 04",
-    "5aa5 0402 06",
+    "5aa5 1002 12",
+    "5aa5 1c17 0170 6164 6374 6c00 0000 0000 0000 0000 0000 0000 00ac",
 ]
 response_prefix = [0x5a, 0xa5]
-# Correlate each ACK with the command opcode. Extended input reports also
-# begin with 5a a5 (5a a5 ef), so the broad prefix alone is not an ACK.
 response_command_prefix_len = 3
-require_response = true
-enable  = "5aa5 1107 ff01 ffff ff15 00"
-disable = "5aa5 1107 ff00 ffff ff14 00"
+require_response = false
+enable  = "5aa5 111d ff01 ffff ff00 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 002b"
+disable = "5aa5 111d ff00 ffff ff00 0000 0000 0000 0000 0000 0000 0000 0000 0000 0000 002a"
+# The pad stops streaming after ~60 s without a heartbeat; the official tool
+# re-sends 5aa5 1002 12 every 30 s.
+keepalive = "5aa5 1002 12"
+keepalive_interval_ms = 30000
 
 # --- IF2 extended input (magic 5a a5 ef, 32 bytes) ---
 [[report]]

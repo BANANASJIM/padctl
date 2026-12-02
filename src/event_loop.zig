@@ -47,12 +47,13 @@ pub const Slots = struct {
     pub const layer_timer: usize = 2;
     pub const rumble_stop: usize = 3;
     pub const macro_timer: usize = 4;
-    pub const device_base: usize = 5;
+    pub const keepalive: usize = 5;
+    pub const device_base: usize = 6;
 };
 
-// signal + stop + layer_timer + rumble_stop + macro_timer = 5 fixed; up to 6 device interfaces;
+// signal + stop + layer_timer + rumble_stop + macro_timer + keepalive = 6 fixed; up to 6 device interfaces;
 // plus up to three output-side sources and the rumble-writer completion.
-pub const FIXED_SLOT_COUNT: usize = 5;
+pub const FIXED_SLOT_COUNT: usize = 6;
 pub const MAX_DEVICE_INTERFACES: usize = 6;
 pub const MAX_FDS: usize = FIXED_SLOT_COUNT + MAX_DEVICE_INTERFACES + 4;
 
@@ -521,6 +522,9 @@ pub const EventLoop = struct {
     /// Passed to `Mapper.init` so `TimerQueue` arms only this fd, keeping
     /// it independent from the layer-hold `timer_fd`.
     macro_timer_fd: posix.fd_t,
+    /// Periodic timerfd for the init keepalive command (slot 5).
+    keepalive_fd: posix.fd_t,
+    keepalive: ?Keepalive = null,
     /// State machine that tracks per-effect deadlines and decides when
     /// to fire a stop frame. See src/core/rumble_scheduler.zig.
     rumble_scheduler: RumbleScheduler,
@@ -593,6 +597,9 @@ pub const EventLoop = struct {
         const macro_timer_fd = try posix.timerfd_create(.MONOTONIC, .{ .CLOEXEC = true, .NONBLOCK = true });
         errdefer posix.close(macro_timer_fd);
 
+        const keepalive_fd = try posix.timerfd_create(.MONOTONIC, .{ .CLOEXEC = true, .NONBLOCK = true });
+        errdefer posix.close(keepalive_fd);
+
         var loop = EventLoop{
             .pollfds = undefined,
             .fd_count = 0,
@@ -605,6 +612,7 @@ pub const EventLoop = struct {
             .rumble_stop_fd = rumble_stop_fd,
             .rumble_scheduler = .{},
             .macro_timer_fd = macro_timer_fd,
+            .keepalive_fd = keepalive_fd,
             .uinput_ff_slot = null,
             .uhid_output_slot = null,
             .native_rumble_slot = null,
@@ -628,6 +636,7 @@ pub const EventLoop = struct {
         loop.pollfds[Slots.layer_timer] = .{ .fd = timer_fd, .events = posix.POLL.IN, .revents = 0 };
         loop.pollfds[Slots.rumble_stop] = .{ .fd = rumble_stop_fd, .events = posix.POLL.IN, .revents = 0 };
         loop.pollfds[Slots.macro_timer] = .{ .fd = macro_timer_fd, .events = posix.POLL.IN, .revents = 0 };
+        loop.pollfds[Slots.keepalive] = .{ .fd = keepalive_fd, .events = posix.POLL.IN, .revents = 0 };
         loop.fd_count = FIXED_SLOT_COUNT;
         loop.device_base = Slots.device_base;
 
@@ -1332,6 +1341,10 @@ pub const EventLoop = struct {
                 }
             }
 
+            if (self.pollfds[Slots.keepalive].revents & posix.POLL.IN != 0) {
+                self.onKeepalive(ctx.devices);
+            }
+
             // Macro timerfd (slot 4): separate fd so macro delays cannot be
             // clobbered by layer-hold arm/disarm. Routes to the macro-only
             // expiry handler — must not promote a PENDING layer when a macro
@@ -1378,7 +1391,49 @@ pub const EventLoop = struct {
         posix.close(self.timer_fd);
         posix.close(self.rumble_stop_fd);
         posix.close(self.macro_timer_fd);
+        posix.close(self.keepalive_fd);
     }
+
+    /// Re-send `bytes` (zero-padded to `report_size`) on `devices[dev_idx]`
+    /// every `interval_ms`, starting one interval from now.
+    pub fn armKeepalive(self: *EventLoop, dev_idx: usize, bytes: []const u8, report_size: usize, interval_ms: u32) void {
+        var ka = Keepalive{ .dev_idx = dev_idx };
+        const n = @min(bytes.len, ka.buf.len);
+        @memcpy(ka.buf[0..n], bytes[0..n]);
+        ka.len = @min(@max(n, report_size), ka.buf.len);
+        self.keepalive = ka;
+        const ns: i64 = @as(i64, interval_ms) * std.time.ns_per_ms;
+        const spec = linux.itimerspec{
+            .it_interval = .{ .sec = @divTrunc(ns, std.time.ns_per_s), .nsec = @rem(ns, std.time.ns_per_s) },
+            .it_value = .{ .sec = @divTrunc(ns, std.time.ns_per_s), .nsec = @rem(ns, std.time.ns_per_s) },
+        };
+        _ = linux.timerfd_settime(self.keepalive_fd, .{}, &spec, null);
+    }
+
+    pub fn disarmKeepalive(self: *EventLoop) void {
+        self.keepalive = null;
+        disarmTimer(self.keepalive_fd);
+    }
+
+    fn onKeepalive(self: *EventLoop, devices: []DeviceIO) void {
+        var expiry: [8]u8 = undefined;
+        _ = posix.read(self.keepalive_fd, &expiry) catch {};
+        const ka = &(self.keepalive orelse return);
+        if (ka.dev_idx >= devices.len) return;
+        devices[ka.dev_idx].write(ka.buf[0..ka.len]) catch |err| {
+            if (!ka.write_failed) std.log.warn("init keepalive write failed: {}", .{err});
+            ka.write_failed = true;
+            return;
+        };
+        ka.write_failed = false;
+    }
+};
+
+const Keepalive = struct {
+    dev_idx: usize,
+    buf: [64]u8 = .{0} ** 64,
+    len: usize = 0,
+    write_failed: bool = false,
 };
 
 // --- tests ---
@@ -1420,12 +1475,12 @@ test "event_loop: EventLoop.addUinputFf registers fd and increments fd_count" {
     defer posix.close(pfds[1]);
 
     try loop.addUinputFf(pfds[0]);
-    // Fixed slots 0..4 are signalfd, stop_pipe, layer timer_fd,
-    // rumble_stop_fd, macro_timer_fd; the FF fd becomes slot 5,
-    // fd_count goes 5 → 6.
-    try testing.expectEqual(@as(usize, 6), loop.fd_count);
+    // Fixed slots 0..5 are signalfd, stop_pipe, layer timer_fd,
+    // rumble_stop_fd, macro_timer_fd, keepalive_fd; the FF fd becomes slot 6,
+    // fd_count goes 6 → 7.
+    try testing.expectEqual(@as(usize, 7), loop.fd_count);
     try testing.expectEqual(@as(usize, 0), loop.device_count);
-    try testing.expectEqual(@as(?usize, 5), loop.uinput_ff_slot);
+    try testing.expectEqual(@as(?usize, 6), loop.uinput_ff_slot);
     try testing.expectEqual(pfds[0], loop.pollfds[Slots.device_base].fd);
 }
 
@@ -1494,7 +1549,7 @@ test "event_loop: EventLoop.initManaged creates eventfd and timerfds" {
     // slot 0 = eventfd, slot 1 = stop_pipe, slot 2 = layer timer_fd,
     // slot 3 = rumble-stop timerfd, slot 4 = macro timerfd
     try testing.expect(loop.macro_timer_fd >= 0);
-    try testing.expectEqual(@as(usize, 5), loop.fd_count);
+    try testing.expectEqual(@as(usize, 6), loop.fd_count);
     try testing.expectEqual(@as(usize, 0), loop.device_count);
 }
 
@@ -1518,9 +1573,9 @@ test "event_loop: EventLoop.addDevice registers fd" {
 
     try loop.addDevice(dev);
     // Fixed slots: 0=signalfd, 1=stop_pipe, 2=layer timer_fd,
-    // 3=rumble_stop_fd, 4=macro timerfd. First device lands at slot 5,
-    // fd_count goes 5 → 6.
-    try testing.expectEqual(@as(usize, 6), loop.fd_count);
+    // 3=rumble_stop_fd, 4=macro timerfd, 5=keepalive. First device lands at slot 6,
+    // fd_count goes 6 → 7.
+    try testing.expectEqual(@as(usize, 7), loop.fd_count);
     try testing.expectEqual(@as(usize, 1), loop.device_count);
     try testing.expectEqual(mock.pipe_r, loop.pollfds[Slots.device_base].fd);
 }
@@ -2309,4 +2364,29 @@ test "event_loop: stuck rumble deadline arms the rumble timerfd on an idle devic
     loop.armRumbleTimer(null);
     var idle = [1]posix.pollfd{.{ .fd = loop.rumble_stop_fd, .events = posix.POLL.IN, .revents = 0 }};
     try testing.expectEqual(@as(usize, 0), try posix.poll(&idle, 50));
+}
+
+test "event_loop: keepalive timer writes padded command and survives output quiesce" {
+    var loop = try EventLoop.initManaged();
+    defer loop.deinit();
+    var mock = try MockDeviceIO.init(testing.allocator, &.{});
+    defer mock.deinit();
+    var devs = [_]DeviceIO{mock.deviceIO()};
+
+    loop.armKeepalive(0, &.{ 0x5a, 0xa5 }, 4, 1);
+    var pfd = [_]posix.pollfd{.{ .fd = loop.keepalive_fd, .events = posix.POLL.IN, .revents = 0 }};
+    try testing.expectEqual(@as(usize, 1), try posix.poll(&pfd, 500));
+    loop.onKeepalive(&devs);
+    try testing.expectEqualSlices(u8, &.{ 0x5a, 0xa5, 0, 0 }, mock.write_log.items);
+
+    // Output quiesce runs after init and on every mapping swap or rebind.
+    loop.quiesceTimersAndRumble(&.{}, testing.allocator, null, "test");
+    try testing.expect(loop.keepalive != null);
+    pfd[0].revents = 0;
+    try testing.expectEqual(@as(usize, 1), try posix.poll(&pfd, 500));
+
+    loop.disarmKeepalive();
+    try testing.expect(loop.keepalive == null);
+    pfd[0].revents = 0;
+    try testing.expectEqual(@as(usize, 0), try posix.poll(&pfd, 20));
 }
