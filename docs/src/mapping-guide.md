@@ -494,6 +494,25 @@ RT = "mouse_right"        # axis > 100 → synthesize RT press → emit right cl
 
 See [Mapping Config Reference — trigger_threshold](mapping-config.md#trigger_threshold) for the full field description.
 
+**Which direction do you need?**
+
+| Goal | Config |
+|------|--------|
+| Trigger as input → key / mouse button | `trigger_threshold` + `LT = "KEY_*"` (above) |
+| Button → trigger as output (digital press + full 255 pull) | `M1 = "RT"` — no `trigger_threshold` needed (see [Button Remapping](#button-remapping-remap)) |
+
+Both at once, e.g. swap the triggers' roles on a Vader 5 Pro:
+
+```toml
+trigger_threshold = 100
+
+[remap]
+LT = "KEY_LEFTSHIFT"   # pull LT past 100 → Shift
+M1 = "RT"              # back button → full RT pull
+```
+
+Threshold is one value for both triggers; it is not per-trigger. Output is digital only for key targets (the key is pressed or released, never scaled by pull depth).
+
 LT / RT also work as `down` / `up` targets inside `[[macro]]` — press and release the virtual trigger from any macro step:
 
 ```toml
