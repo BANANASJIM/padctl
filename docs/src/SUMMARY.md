@@ -24,6 +24,7 @@
   - [Sony DualShock 4 v2](devices/sony-sony-dualshock-4-v2.md)
   - [Valve Steam Deck](devices/valve-valve-steam-deck.md)
 - [Contributing](contributing/README.md)
+  - [Agent Guide](contributing/agent-guide.md)
   - [Device Config Guide](contributing/device-config-guide.md)
   - [HID Reverse Engineering Guide](contributing/reverse-engineering.md)
   - [Device TOML from InputPlumber](contributing/device-toml-from-inputplumber.md)

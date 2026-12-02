@@ -82,13 +82,42 @@ padctl is a userspace daemon that maps vendor-specific USB/HID gamepad reports t
 
 ## Supported Devices
 
-Ships with production configs for **14 supported device families** across 9
+Ships with production configs for **15 supported device families** across 9
 vendors. `devices/` also contains a Vader 4 Pro DInput/2.4G compatibility variant
 plus example/test fixtures, so the raw TOML file count is higher:
 
-**Sony** (3) · **Nintendo** (1) · **Microsoft** (1) · **Valve** (1) · **8BitDo** (1) · **Flydigi** (3) · **HORI** (1) · **Lenovo** (2) · **SCUF** (1)
+**Sony** (3) · **Nintendo** (1) · **Microsoft** (1) · **Valve** (1) · **8BitDo** (1) · **Flydigi** (4) · **HORI** (1) · **Lenovo** (2) · **SCUF** (1)
 
 [Full device list with feature matrix →](https://bananasjim.github.io/padctl/devices/)
+
+## Help wanted
+
+Contributions for any controller are welcome. Most devices need only one TOML file, no code.
+
+| Device | Status | What helps |
+|--------|--------|------------|
+| Flydigi Vader 5 Pro, new firmware (IF2) | Keepalive added in v0.1.31 | Confirm input lasts past 60 s and no phantom RT ([#526](https://github.com/BANANASJIM/padctl/issues/526)) |
+| Flydigi Vader 3 DInput (04b4:2412) | Config added, model ID from SDL, untested | Confirm auto-selection and paddles ([#528](https://github.com/BANANASJIM/padctl/issues/528)) |
+| Flydigi Vader 3 Pro | Likely TOML only (probe model ID) | Probe reply and raw reports ([#482](https://github.com/BANANASJIM/padctl/issues/482)) |
+| Flydigi Apex 5 | Likely TOML only (enhanced-mode init) | Init capture from the vendor tool and raw reports. [Evidence](https://github.com/ValveSoftware/steam-for-linux/issues/12534) |
+| Flydigi Direwolf 4 (37d7:2414) | Likely TOML only | Raw reports with M1/M2 |
+| GameSir G7 Pro (wired) | Draft config | Hardware test ([#519](https://github.com/BANANASJIM/padctl/issues/519), [#523](https://github.com/BANANASJIM/padctl/issues/523)) |
+| GameSir Cyclone 2 | Likely TOML only | Raw reports incl. back buttons and gyro. [Evidence](https://github.com/libsdl-org/SDL/issues/15596) |
+| GameSir Tarantula Pro 8K (3537:103d) | Likely TOML only | Raw reports. [Evidence](https://github.com/broroeror/gamesir-linux-tools) |
+| 8BitDo Ultimate 2 / Pro 2 | Likely TOML only (DInput mode) | Raw reports with paddles and gyro. [Evidence](https://github.com/ValveSoftware/steam-devices/issues/64) |
+| Razer Wolverine V3 Pro (PC Tournament) | Draft, needs code | Descriptors and raw reports ([#520](https://github.com/BANANASJIM/padctl/issues/520), [#522](https://github.com/BANANASJIM/padctl/issues/522)) |
+| Turtle Beach Rematch, Nacon Revolution 5 Pro, Machenike | Protocol unknown | `lsusb -v`, descriptors, raw reports |
+| Your controller | n/a | Open an issue with `lsusb -v`, the report descriptor and a capture |
+
+Devices that need stateful handshakes, rolling counters or encryption need a WASM plugin or code. Handhelds are better served by hhd or InputPlumber.
+
+### Using an AI agent
+
+If you use an AI agent, point it at the agent guide:
+
+```
+Read https://bananasjim.github.io/padctl/contributing/agent-guide.html and help me add my controller to padctl.
+```
 
 ## Installation
 
