@@ -92,6 +92,23 @@ fn initTargetsInterface(init_cfg: device_cfg.InitConfig, iface: InterfaceConfig)
     return std.mem.eql(u8, iface.class, "vendor") and iface.ep_in != null and iface.ep_out != null;
 }
 
+/// Start the periodic init keepalive, if configured, on the init interface.
+fn armInitKeepalive(allocator: std.mem.Allocator, loop: *EventLoop, cfg: *const DeviceConfig) !void {
+    const init_cfg = cfg.device.init orelse return;
+    const hex = init_cfg.keepalive orelse return;
+    const interval_ms = init_cfg.keepalive_interval_ms orelse return;
+    for (cfg.device.interface) |iface| {
+        if (device_cfg.isSuppressClass(iface.class)) continue;
+        if (!initTargetsInterface(init_cfg, iface)) continue;
+        const dev_idx = device_cfg.deviceIndexForInterface(cfg, iface.id) orelse continue;
+        const bytes = try init_seq.parseHexBytes(allocator, hex);
+        defer allocator.free(bytes);
+        const report_size: usize = if (init_cfg.report_size) |rs| @intCast(rs) else 0;
+        loop.armKeepalive(dev_idx, bytes, report_size, @intCast(interval_ms));
+        return;
+    }
+}
+
 fn createDeviceIO(
     allocator: std.mem.Allocator,
     iface: InterfaceConfig,
@@ -346,6 +363,7 @@ pub const DeviceInstance = struct {
         errdefer loop.deinit();
 
         for (devices) |dev| try loop.addDevice(dev);
+        try armInitKeepalive(allocator, &loop, cfg);
 
         const interp = Interpreter.init(cfg);
 
@@ -900,6 +918,7 @@ pub const DeviceInstance = struct {
             }
         }
         quiescePhysicalRumble(&self.loop, self.devices, self.allocator, self.device_cfg);
+        try armInitKeepalive(self.allocator, &self.loop, self.device_cfg);
     }
 
     /// Signal the event loop to stop. run() returns after the current ppoll.
