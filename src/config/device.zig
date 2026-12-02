@@ -47,7 +47,14 @@ pub const InitConfig = struct {
     /// HID feature report to send via HIDIOCSFEATURE immediately after commands.
     /// Encoded as a list of byte values (0–255); report ID is byte[0].
     feature_report: ?[]const i64 = null,
+    /// Hex command re-sent on the init interface every keepalive_interval_ms
+    /// after init, for devices that stop streaming without a heartbeat.
+    keepalive: ?[]const u8 = null,
+    keepalive_interval_ms: ?i64 = null,
 };
+
+pub const MIN_KEEPALIVE_INTERVAL_MS: i64 = 1000;
+pub const MAX_KEEPALIVE_INTERVAL_MS: i64 = 600000;
 
 /// Sent on the interface's hidraw node before any config is chosen.
 pub const ProbeConfig = struct {
@@ -562,6 +569,15 @@ pub fn validate(cfg: *const DeviceConfig) !void {
         for (probe.ids) |id| if (id < 0 or id > 255) return error.InvalidConfig;
     }
     if (cfg.device.init) |init_cfg| {
+        if ((init_cfg.keepalive == null) != (init_cfg.keepalive_interval_ms == null))
+            return error.InvalidConfig;
+        if (init_cfg.keepalive) |keepalive| {
+            const len = try initCommandByteLen(keepalive);
+            if (len == 0 or len > MAX_INIT_COMMAND_SIZE) return error.InvalidConfig;
+            const ms = init_cfg.keepalive_interval_ms.?;
+            if (ms < MIN_KEEPALIVE_INTERVAL_MS or ms > MAX_KEEPALIVE_INTERVAL_MS)
+                return error.InvalidConfig;
+        }
         if (init_cfg.interface) |iface_id| {
             if (!interfaceExists(cfg, iface_id)) return error.InvalidConfig;
             if (isSuppressInterface(cfg, iface_id)) return error.InvalidConfig;
@@ -3462,6 +3478,44 @@ test "device: required init response needs a bounded match criterion" {
         .response_prefix = &prefix_values,
     };
     try std.testing.expectError(error.InvalidConfig, validate(&result.value));
+}
+
+test "device: init keepalive validation" {
+    const allocator = std.testing.allocator;
+    const head =
+        \\[device]
+        \\name = "Test"
+        \\vid = 1
+        \\pid = 2
+        \\[[device.interface]]
+        \\id = 0
+        \\class = "hid"
+        \\[device.init]
+        \\commands = ["0101"]
+        \\
+    ;
+    const tail =
+        \\[[report]]
+        \\name = "r"
+        \\interface = 0
+        \\size = 4
+    ;
+    const bad = [_][]const u8{
+        "keepalive = \"0102\"\n",
+        "keepalive_interval_ms = 5000\n",
+        "keepalive = \"0102\"\nkeepalive_interval_ms = 999\n",
+        "keepalive = \"0102\"\nkeepalive_interval_ms = 600001\n",
+    };
+    for (bad) |extra| {
+        const src = try std.fmt.allocPrint(allocator, "{s}{s}{s}", .{ head, extra, tail });
+        defer allocator.free(src);
+        try std.testing.expectError(error.InvalidConfig, parseString(allocator, src));
+    }
+    const ok = try std.fmt.allocPrint(allocator, "{s}keepalive = \"0102\"\nkeepalive_interval_ms = 30000\n{s}", .{ head, tail });
+    defer allocator.free(ok);
+    const r = try parseString(allocator, ok);
+    defer r.deinit();
+    try std.testing.expectEqual(@as(?i64, 30000), r.value.device.init.?.keepalive_interval_ms);
 }
 
 test "device: fuzz parseString: no panic on arbitrary input" {

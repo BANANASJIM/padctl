@@ -84,6 +84,8 @@ Optional initialization sequence sent after device open.
 | `report_size` | integer | no | Expected report size after init |
 | `require_response` | bool | no | When `true`, `commands` or `enable` and at least one ACK criterion are required; failure to receive a response matching every configured criterion fails init/re-init instead of continuing. Use for devices whose input reports are valid only after an acknowledged mode switch. |
 | `feature_report` | integer[] | no | HID feature report sent via `HIDIOCSFEATURE` immediately after `commands`. Encoded as a list of byte values (0–255); `byte[0]` is the report ID. |
+| `keepalive` | hex string | no | Command re-sent on the init interface every `keepalive_interval_ms` after init, padded to `report_size` like other init commands. For devices that stop streaming without a heartbeat. Requires `keepalive_interval_ms`. A write failure is logged once and does not stop the device. |
+| `keepalive_interval_ms` | integer | no | Keepalive period, 1000–600000. Requires `keepalive`. |
 
 ## `[[report]]`
 
