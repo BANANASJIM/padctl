@@ -395,6 +395,29 @@ The native scope is deliberately narrow: USB only. Bluetooth, private
 configuration reports, audio/speaker endpoints, and adaptive triggers are not
 implemented.
 
+#### Use the Vader 5 Pro as a DualSense Edge
+
+```sh
+padctl output-profile list --device "Flydigi Vader 5 Pro"
+padctl output-profile select dualsense-edge-native --device "Flydigi Vader 5 Pro"   # Steam gyro, touch, back buttons
+padctl output-profile select dualsense-edge --device "Flydigi Vader 5 Pro"          # 16-bit sticks, no native features
+padctl output-profile reset --device "Flydigi Vader 5 Pro"                          # back to Xbox Elite 2
+```
+
+Restart the padctl service after selecting. Set `output_profile` in
+`config.toml` (or use the command above); `emulate` belongs in the device TOML
+profile, not in a mapping file or the `[output]` section of a copied config.
+
+| Profile | Transport | Gyro/accel | Paddles / extra buttons | Touchpad |
+|---------|-----------|------------|-------------------------|----------|
+| `dualsense-edge` | uinput (generic evdev) | no | `M1`-`M4`, `C`, `Z`, `LM`, `RM`, `O` as `BTN_TRIGGER_HAPPY*`; Steam sees a plain DualSense layout without Edge back buttons | no |
+| `dualsense-edge-native` | UHID, wired USB Edge report | yes (SDL HIDAPI) | `M1`/`M2` = Fn1/Fn2, `M3`/`M4` = left/right paddle | synthesized: `C` = left touch + click, `Z` = right touch + click |
+
+Known gaps: the Vader has no physical touchpad, so touch contacts are fixed
+positions triggered by `C`/`Z`; `LM`, `RM` and `O` have no Edge equivalent in the
+native report; no adaptive triggers, Bluetooth, or audio. Native sticks are
+8-bit.
+
 ### `[output.axes]`
 
 ```toml

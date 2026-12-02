@@ -750,8 +750,17 @@ pub fn suggestButtonName(unknown: []const u8) ?[]const u8 {
     return null;
 }
 
+fn caseInsensitiveKeyName(unknown: []const u8) ?[]const u8 {
+    for (input_codes.key_table) |e| {
+        if (std.ascii.eqlIgnoreCase(e.name, unknown)) return e.name;
+        if (std.ascii.eqlIgnoreCase(e.name["KEY_".len..], unknown)) return e.name;
+    }
+    return null;
+}
+
 pub fn suggestTargetName(unknown: []const u8) ?[]const u8 {
     if (suggestButtonName(unknown)) |name| return name;
+    if (caseInsensitiveKeyName(unknown)) |name| return name;
     if (editDistanceOne("disabled", unknown)) return "disabled";
     for (input_codes.key_table) |e| {
         if (editDistanceOne(e.name, unknown)) return e.name;
@@ -2575,6 +2584,12 @@ test "remap findings: valid remap, macro target, chord, and gesture produce none
     var findings = try collectRemapFindings(allocator, &result.value);
     defer findings.deinit(allocator);
     try std.testing.expectEqual(@as(usize, 0), findings.items.len);
+}
+
+test "suggestTargetName: case-insensitive and KEY_-less key names resolve to canonical" {
+    try std.testing.expectEqualStrings("KEY_COMMA", suggestTargetName("comma").?);
+    try std.testing.expectEqualStrings("KEY_COMMA", suggestTargetName("KEY_comma").?);
+    try std.testing.expectEqualStrings("KEY_LEFTBRACE", suggestTargetName("leftbrace").?);
 }
 
 test "suggestButtonName / suggestTargetName: vocabulary coverage" {
