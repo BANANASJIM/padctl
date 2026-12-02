@@ -633,8 +633,8 @@ test "scan: findConfig: vader4-pro matches with correct interface" {
 
 test "scan: findConfig: vader4-pro rejects wrong interface" {
     const allocator = std.testing.allocator;
-    // vader4-pro config requires interface 2; interface 0 should not match
-    try std.testing.expectError(error.NotFound, findConfig(allocator, "devices", 0x04b4, 0x2412, 0));
+    // No 04b4:2412 config declares interface 1
+    try std.testing.expectError(error.NotFound, findConfig(allocator, "devices", 0x04b4, 0x2412, 1));
 }
 
 test "scan: configHasInterfaceId: single section match" {
