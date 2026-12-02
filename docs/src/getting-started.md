@@ -160,6 +160,8 @@ zig build
 sudo ./zig-out/bin/padctl install    # installs binary, service, device configs, and udev rules
 ```
 
+padctl runs as a **systemd user service**: the binary and udev rules need root to install, but the daemon runs as your own user. The default root install writes the system-wide user unit under `/usr/lib/systemd/user/`; immutable and custom-prefix installs may use `/etc/systemd/user/`.
+
 `padctl install` automatically runs `daemon-reload`, enables, and starts `padctl.service` via `sudo -u $SUDO_USER systemctl --user`. Driver-block udev rules activate on their own once the daemon is running. The `systemctl --user enable --now padctl.service` line is only needed if you used `--no-enable` or `--no-start`.
 
 To auto-start at boot without an active login session (headless setups, Steam Deck game mode):
@@ -167,6 +169,8 @@ To auto-start at boot without an active login session (headless setups, Steam De
 ```sh
 sudo loginctl enable-linger $USER
 ```
+
+> **Bazzite / Steam Deck:** linger behavior depends on the desktop session configuration. Auto-start at boot without login, and its interaction with game-mode auto-login, is not verified on these platforms.
 
 The service runs padctl in daemon mode, scanning all config directories (user, system, and builtin) with automatic hotplug support. udev rules grant access via `uaccess` — no `sudo` needed for the logged-in user.
 
@@ -323,6 +327,8 @@ padctl switch [name] [--device <id>]       # switch mapping; omit name to fall b
 padctl switch <name> --persist             # switch + copy to /etc/padctl/ for reboot persistence (sudo)
 padctl status [--socket <path>]            # show daemon status
 padctl devices [--socket <path>]           # list connected devices
+padctl doctor [--socket <path>]            # diagnose daemon, service, drivers, and devices with next-step hints
+padctl scan [--config-dir <dir>]           # list connected HID devices and whether a device config matched
 padctl list-mappings [--config-dir <dir>] [--names]  # list profiles; --names is one name per line
 padctl output-profile list [--device <name>]  # compare device output identities/protocols
 padctl output-profile select <name> --device <name>  # save a per-device output profile
@@ -333,8 +339,8 @@ padctl config init [--device <name>]       # interactive mapping creator; templa
 padctl config edit [name]                  # open mapping in $VISUAL/$EDITOR
 padctl config test [--config] [--mapping]  # live input preview; prints decoded named events by default, --raw restores hex dump
 padctl dump enable|disable                 # toggle diagnostic logging (persists)
-padctl dump status                         # show dump state, log path, size, time span
-padctl dump export --period Nm|Nh|Nd [-o file]  # export filtered log window
+padctl dump status                         # show dump state, flight recorder buffer, log path, size, time span
+padctl dump export --period Nm|Nh|Nd [-o file]  # export recent log window, including the flight recorder buffer
 padctl dump clear                          # delete all log files
 ```
 

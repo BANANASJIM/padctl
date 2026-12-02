@@ -29,6 +29,8 @@ What the script does:
 6. **Applies** the mapping to the current session
 7. **Verifies** the installation
 
+> **Tested on:** Bazzite (Fedora Atomic / ostree). Other immutable distros may work but are untested. Auto-start without an active session needs `sudo loginctl enable-linger $USER`; see [Run as Service](getting-started.md#run-as-service).
+
 Safe to re-run for updates — it rebuilds and reinstalls while preserving your mapping configs in `~/.config/padctl/mappings/`.
 
 ### Script Options

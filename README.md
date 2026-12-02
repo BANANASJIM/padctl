@@ -1,96 +1,58 @@
 # padctl
 
-**Universal Linux gamepad compatibility layer**
+**Make every button on your controller work on Linux: paddles, gyro and all. One TOML file per device.**
 
-> **This project is very much a work in progress.** Feedback, bug reports, and feature requests are welcome — please [open an issue](https://github.com/BANANASJIM/padctl/issues)!
+[![CI](https://github.com/BANANASJIM/padctl/actions/workflows/ci.yml/badge.svg)](https://github.com/BANANASJIM/padctl/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-LGPL--2.1--or--later-blue)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/BANANASJIM/padctl)](https://github.com/BANANASJIM/padctl/releases/latest)
+[![AUR](https://img.shields.io/aur/version/padctl-bin)](https://aur.archlinux.org/packages/padctl-bin)
 
-![CI](https://github.com/BANANASJIM/padctl/actions/workflows/ci.yml/badge.svg)
-![License](https://img.shields.io/badge/license-LGPL--2.1--or--later-blue)
+> Work in progress. Bug reports and feature requests are welcome: [open an issue](https://github.com/BANANASJIM/padctl/issues).
 
-## What is padctl
+padctl is a small userspace daemon. It reads your controller's raw reports and
+presents a standard virtual gamepad to Steam and games. No kernel patches, no
+custom drivers.
 
-padctl is a userspace daemon that maps vendor-specific USB/HID gamepad reports to standard Linux input events via uinput. Device support is driven entirely by declarative TOML configs — no kernel patches, no custom drivers.
-
-## Features
-
-- **Declarative device configs** — add new devices with a `.toml` file, no recompilation
-- **Layer system** — hold/toggle/tap-hold layers with independent remaps, gyro, and stick modes
-- **Gyro mouse** — gyro-to-mouse with sensitivity, deadzone, smoothing, and curve controls
-- **Stick mouse/scroll** — left or right stick as mouse or scroll wheel
-- **Macros** — named key sequences bound to any button
-- **Exclusive device grab** — grabs the hidraw/evdev node so the original device is hidden from other processes while padctl is running
-- **Multi-device + hotplug** — automatic device detection and per-device threads via netlink
-- **Hot-reload** — `SIGHUP` re-reads configs without restart, diffed per physical device
-- **Force feedback** — FF_RUMBLE passthrough from uinput to physical device with userspace auto-stop timer (compensates for uinput not using the kernel's ff-memless driver)
-- **Runtime mapping switch** — `padctl switch <name>` changes profiles without restart
-- **Persistent mapping** — `padctl install --mapping <name>` writes a device binding to `/etc/padctl/config.toml` that auto-applies on every boot
-- **User config** — `~/.config/padctl/config.toml` for per-device default mappings (system fallback: `/etc/padctl/config.toml`)
-- **Opt-in diagnostic logging** — `padctl dump enable` turns on a general-purpose, togglable file logger so users can produce a structured log for any class of bug report (force-feedback, input, mapping, hotplug, …). It covers the rumble/HID path plus button input edges, gesture decisions, and virtual button output edges; more subsystems will be instrumented over time. Rotated, bounded on disk, and no hot-path formatting when disabled (default)
-- **CLI tools** — `padctl status`, `padctl devices`, `padctl list-mappings`, `padctl output-profile list/select/reset`, `padctl config init/edit/test`, `padctl dump enable/disable/status/export/clear`
-
-## Architecture
-
-```text
-+----------------------------+
-| Physical Device (USB / BT) |
-+----------------------------+
-              |
-      +-------+-------+
-      |               |
-      v               v
-+----------------+  +-------------------+
-| HID / hidraw   |  | Vendor / libusb   |
-| io/hidraw.zig  |  | io/usbraw.zig     |
-+----------------+  +-------------------+
-       \              /
-        \            /
-         v          v
-      +--------------------+
-      | DeviceIO (unified) |
-      +--------------------+
-                |
-                v
-      +--------------------+
-      | main loop (ppoll)  |
-      +--------------------+
-                |
-      +---------+---------+
-      |                   |
-      v                   v
-+------------------+  +------------------+
-| config/device.zig|  | io/hotplug.zig   |
-| devices/*.toml   |  | udev monitor     |
-+------------------+  +------------------+
-          |
-          v
-+-----------------------------------------+
-| [input rules] -> interpreter -> state   |
-| [output]     -> OutputConfig            |
-+-----------------------------------------+
-                      |
-                      v
-           +----------------------+
-           | mapper (layer/remap) |
-           +----------------------+
-                |            |
-                v            v
-      +----------------+  +------------------+
-      | gamepad output |  | auxiliary output |
-      | uinput or UHID |  | mouse/touch/keys |
-      +----------------+  +------------------+
+```mermaid
+flowchart LR
+    pad["Your controller<br/>paddles, gyro, vendor mode"] --> padctl
+    subgraph padctl
+        dev["Device TOML<br/>the protocol"]
+        map["Mapping TOML<br/>your preferences"]
+    end
+    padctl --> vpad["Virtual gamepad<br/>Xbox, DualSense, DualSense Edge<br/>or the pad's own ID"]
+    padctl -.-> aux["Virtual mouse / keyboard<br/>optional"]
+    vpad --> games["Steam and games"]
+    aux --> games
 ```
 
-## Supported Devices
+<p align="center"><img src="docs/src/images/steam-elite2-paddles.png" width="640" alt="Steam controller test page showing a Flydigi Vader 5 Pro as an Xbox Elite 2 controller with paddles P1 to P4"></p>
+<p align="center"><sub>A Flydigi Vader 5 Pro through padctl: Steam sees an Xbox Elite 2, back paddles included.</sub></p>
 
-Ships with production configs for **15 supported device families** across 9
-vendors. `devices/` also contains a Vader 4 Pro DInput/2.4G compatibility variant
-plus example/test fixtures, so the raw TOML file count is higher:
+## Supported controllers
 
-**Sony** (3) · **Nintendo** (1) · **Microsoft** (1) · **Valve** (1) · **8BitDo** (1) · **Flydigi** (4) · **HORI** (1) · **Lenovo** (2) · **SCUF** (1)
+| Controller | Extra buttons | Gyro | Rumble | Touchpad | Default output |
+|------------|---------------|:----:|:------:|:--------:|----------------|
+| 8BitDo Ultimate | — | — | — | — | Same as controller |
+| Flydigi Apex 4 (DInput / 2.4G) | M1–M4, O | — | ✓ | — | Xbox Elite Series 2 |
+| Flydigi Vader 3 (DInput) | M1–M4, C, Z, O | — | — | — | Same as controller |
+| Flydigi Vader 4 Pro | M1–M4 | ✓ | — | — | Same as controller |
+| Flydigi Vader 5 Pro | M1–M4, LM, RM, C, Z, O | ✓ | ✓ | — | Xbox Elite Series 2; DualSense Edge profiles |
+| HORI Horipad Steam | M1–M4 | ✓ | — | — | Same as controller |
+| Lenovo Legion Go | M1–M3 | — | — | — | Same as controller |
+| Lenovo Legion Go S | M1–M3 | — | ✓ | — | Xbox Elite Series 2 |
+| Microsoft Xbox Elite Series 2 | M1–M4 | — | ✓ | — | Same as controller |
+| Nintendo Switch Pro | — | — | — | — | Same as controller |
+| SCUF Envision Pro V2 | M1–M4, LM, RM, C, Z, O | — | — | — | Xbox Elite Series 2 VID:PID |
+| Sony DualSense | — | ✓ | ✓ | Click | Same as controller |
+| Sony DualShock 4 (v1, v2) | — | ✓ | ✓ | Click | Same as controller |
+| Valve Steam Deck | M1–M4 | ✓ | ✓ | ✓ | Same as controller |
 
-[Full device list with feature matrix →](https://bananasjim.github.io/padctl/devices/)
+Extra buttons use the names you write in a mapping file. Gyro means padctl reads
+the motion sensor, so gyro mouse and gyro joystick work. Details per device:
+[device reference](https://bananasjim.github.io/padctl/devices/).
 
-## Help wanted
+### Help wanted
 
 Contributions for any controller are welcome. Most devices need only one TOML file, no code.
 
@@ -119,180 +81,186 @@ If you use an AI agent, point it at the agent guide:
 Read https://bananasjim.github.io/padctl/contributing/agent-guide.html and help me add my controller to padctl.
 ```
 
-## Installation
+## Install
 
-### Arch Linux (AUR)
+<details>
+<summary><b>Arch Linux (AUR)</b></summary>
 
 ```sh
 yay -S padctl-bin   # prebuilt binary
 yay -S padctl-git   # build from source
 ```
 
-If you previously installed from source with `sudo padctl install`, remove that
-manual install before switching to AUR so pacman can own the files:
+Switching from a source install? Run `sudo padctl uninstall --prefix /usr --no-immutable` first so pacman can own the files.
+
+</details>
+
+<details>
+<summary><b>Debian / Ubuntu</b></summary>
 
 ```sh
-sudo padctl uninstall --prefix /usr --no-immutable
-yay -S padctl-bin   # or: yay -S padctl-git
-```
-
-### Debian / Ubuntu
-
-```sh
-curl -fLO https://github.com/BANANASJIM/padctl/releases/latest/download/padctl_amd64.deb
+curl -fLO https://github.com/BANANASJIM/padctl/releases/latest/download/padctl_amd64.deb   # or padctl_arm64.deb
 sudo dpkg -i padctl_amd64.deb
-```
-
-For arm64:
-
-```sh
-curl -fLO https://github.com/BANANASJIM/padctl/releases/latest/download/padctl_arm64.deb
-sudo dpkg -i padctl_arm64.deb
-```
-
-Package installs place files on disk; they do not run the live `padctl install`
-phase. Enable the user service from your normal login session:
-
-```sh
 systemctl --user daemon-reload
 systemctl --user enable --now padctl.service
 sudo udevadm control --reload-rules
 ```
 
-If your controller config uses `block_kernel_drivers` (currently Flydigi Vader
-5), the driver-block udev rules act on their own: they unbind the kernel driver
-only while a padctl daemon is running (its control socket exists), so just
-unplug/replug the controller after starting the service.
+For the Vader 5 Pro (its config unbinds the kernel driver), unplug and replug the controller after the service starts.
 
-### From Source
+</details>
 
-See [Quick Start](#quick-start) below. For other distros, see [CONTRIBUTING.md](CONTRIBUTING.md#packaging).
-
-## Quick Start
-
-```sh
-zig build                                             # build from source
-sudo zig-out/bin/padctl install                       # install binary, udev rules, service; starts user service when run via sudo
-padctl status                                         # check daemon and detected devices
-padctl config init                                    # create a mapping in ~/.config/padctl/mappings/ interactively
-padctl list-mappings                                  # show generated and installed mapping profiles
-padctl switch <name>                                  # switch mapping profile without restart
-padctl output-profile list --device "Flydigi Vader 5 Pro"
-padctl output-profile select dualsense-edge-native --device "Flydigi Vader 5 Pro"  # wired USB native; 8-bit sticks
-```
-
-padctl runs as a **systemd user service**. The default root install writes the
-system-wide user unit under `/usr/lib/systemd/user/` and enables/starts it for
-the invoking user via `systemctl --user`; immutable and custom-prefix installs
-may use `/etc/systemd/user/`. The binary and udev rules still require root to
-install, but the daemon runs as your own user. Run
-`systemctl --user enable --now padctl.service` manually only if install was run
-with `--no-enable`, `--no-start`, or without a discoverable `SUDO_USER`.
-
-To auto-start at boot without an active login session (headless setups, Steam Deck game mode):
-
-```sh
-sudo loginctl enable-linger $USER
-```
-
-> **Bazzite / Steam Deck:** linger behavior depends on the desktop session configuration. Auto-start at boot without login is not verified on these platforms.
-
-See the [getting started guide](https://bananasjim.github.io/padctl/getting-started.html) for detailed setup.
-
-## CLI Reference
-
-| Command | Description |
-|---------|-------------|
-| `padctl status` | Show daemon state and active devices |
-| `padctl doctor` | Diagnose daemon, service, and device problems with next-step hints |
-| `padctl devices` | List detected HID/USB devices |
-| `padctl list-mappings [--names]` | Show available mapping profiles; `--names` emits one name per line for scripts |
-| `padctl switch <name>` | Switch to a named mapping profile |
-| `padctl output-profile list [--device <name>]` | Compare virtual output identities and protocols |
-| `padctl output-profile select <profile> --device <name>` | Save a per-device output profile |
-| `padctl output-profile reset --device <name>` | Restore the device's default output profile |
-| `padctl config init [--device <name>]` | Interactively create a new mapping file in `~/.config/padctl/mappings/` from a template (`default`, `fps`, `racing`, `fighting`) |
-| `padctl config edit <mapping>` | Open mapping in `$VISUAL` or `$EDITOR` |
-| `padctl config test <mapping>` | Live input preview against the mapping (no apply) |
-| `padctl scan` | Re-scan for connected devices |
-| `padctl dump enable\|disable` | Toggle opt-in diagnostic logging (persists across reboots) |
-| `padctl dump status` | Show logging state, flight recorder buffer, log path, size, and time span |
-| `padctl dump export --period <N>m\|<N>h\|<N>d [-o file]` | Export recent log window (including the always-on flight recorder buffer) for bug reports |
-| `padctl dump clear` | Delete all log files |
-
-## Build
-
-**Requirements:** Zig 0.15+, libusb-1.0
-
-```sh
-zig build              # build all binaries
-zig build test         # run unit tests
-zig build check-all    # all checks (test + safe + fmt)
-```
-
-| Flag | Default | Effect |
-|------|---------|--------|
-| `-Dlibusb=false` | `true` | Disable libusb linkage (hidraw-only) |
-| `-Dwasm=false` | `true` | Disable WASM plugin runtime |
-
-### Known build issues
-
-**GCC 15 — `R_X86_64_PC64 in .sframe` linker error (issue #147)**
-
-**glibc 2.43+** (shipped on Arch, Artix, and similar bleeding-edge distros) adds `.sframe` sections to `crt1.o` and related startup objects. Zig 0.15.x's linker does not yet handle the `R_X86_64_PC64` relocation type used there, producing:
-
-```
-error: relocation R_X86_64_PC64 in .sframe section is unsupported
-```
-
-This is an upstream Zig limitation, not a padctl bug. Workarounds:
-
-1. **Use the canonical Docker image (recommended)** — `./scripts/padctl-docker build` builds inside the Debian bookworm image (glibc 2.36) with the Zig version pinned by `.zigversion`, which is the supported CI build environment. See [Build with Docker](#build-with-docker) below.
-2. **Install Zig 0.15.2 from the official tarball** (`https://ziglang.org/download/`) on a system with **glibc ≤ 2.41** (Debian 12 = glibc 2.36, Ubuntu 22.04 = glibc 2.35, Ubuntu 24.04 = glibc 2.39 all work; Arch with glibc 2.43+ does NOT).
-3. Track upstream fix progress at [ziglang/zig#31272](https://codeberg.org/ziglang/zig/issues/31272).
-
-## Build with Docker
-
-If you cannot install Zig locally — or hit the glibc 2.43+ linker error above — build padctl inside the canonical Docker image instead. It pins the exact Zig version from `.zigversion` against Debian bookworm (glibc 2.36), so it matches the CI build environment.
-
-```sh
-./scripts/padctl-docker build      # zig build inside the image
-./scripts/padctl-docker test       # zig build test inside the image
-./scripts/padctl-docker shell      # interactive shell for debugging
-```
-
-The first invocation builds the image (`padctl-build:<zig-version>`); later runs reuse it. The repository is bind-mounted at `/src`, so build output lands in your working tree as usual. Requires only Docker — no local Zig toolchain.
-
-## Bazzite / Immutable Distros
-
-On immutable distributions (Bazzite, Fedora Atomic, etc.) where `/usr` is read-only, use the bootstrap script for a complete one-command setup:
+<details>
+<summary><b>Bazzite / immutable distros</b></summary>
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/BANANASJIM/padctl/main/scripts/bazzite-setup.sh \
   | bash -s -- --mapping vader5
 ```
 
-Replace `vader5` with the mapping for your controller, or omit `--mapping` to install without a mapping. When run locally (`bash scripts/bazzite-setup.sh`), the script prompts for mapping selection interactively.
+Replace `vader5` with your mapping, or drop `--mapping`. See the [immutable install guide](https://bananasjim.github.io/padctl/immutable-install.html).
 
-See the [Bazzite / Immutable Distros guide](docs/src/immutable-install.md) for full details on what the install does, the `--immutable` flag, security notes, and mapping management.
+</details>
 
-> **Tested on:** Bazzite (Fedora Atomic / ostree). Other immutable distros may work but are untested.
->
-> **V2 note:** Bazzite and Steam Deck default linger state has not been verified with the user-service install. `loginctl enable-linger` is required for auto-start without an active session but its interaction with game-mode auto-login is unconfirmed.
+<details>
+<summary><b>From source</b></summary>
+
+Needs Zig 0.15+ and libusb-1.0.
+
+```sh
+git clone https://github.com/BANANASJIM/padctl && cd padctl
+zig build -Doptimize=ReleaseSafe      # or: ./scripts/padctl-docker build
+sudo ./zig-out/bin/padctl install     # binary, udev rules, user service
+```
+
+Build issues and options: [getting started](https://bananasjim.github.io/padctl/getting-started.html).
+
+</details>
+
+Then check that it works:
+
+```sh
+padctl status    # daemon state and active devices
+padctl doctor    # if something is off: checks service, devices, drivers
+```
+
+## What you can do
+
+Mapping files live in `~/.config/padctl/mappings/`. Create one with
+`padctl config init`, then apply it with `padctl switch <name>`. Every file is
+checked before it is used, and a typo tells you what you probably meant:
+
+<p align="center"><img src="docs/src/images/validate-demo.gif" width="720" alt="Terminal: padctl --validate accepts a mapping file and suggests KEY_R for the typo KEY_RR"></p>
+
+**Paddles to keyboard keys.** Back buttons send keys or mouse buttons.
+
+```toml
+[remap]
+M1 = "KEY_R"
+M2 = "KEY_F"
+M3 = "mouse_side"
+M4 = "disabled"
+```
+
+**Gyro mouse while a button is held.** Aim with the controller while you hold RB.
+
+```toml
+[gyro]
+mode = "mouse"
+activate = "hold_RB"
+sensitivity = 2.0
+smoothing = 0.4
+invert_y = true
+```
+
+**A layer.** Press Select to switch the face buttons to F1–F4; press it again to switch back.
+
+```toml
+[[layer]]
+name = "fn"
+trigger = "Select"
+activation = "toggle"
+
+[layer.remap]
+A = "KEY_F1"
+B = "KEY_F2"
+X = "KEY_F3"
+Y = "KEY_F4"
+```
+
+**Sticks as mouse and scroll wheel.** Use the desktop from the couch.
+
+```toml
+[stick.left]
+mode = "scroll"
+suppress_gamepad = true
+
+[stick.right]
+mode = "mouse"
+sensitivity = 2.5
+suppress_gamepad = true
+
+[remap]
+A = "mouse_left"
+B = "mouse_right"
+```
+
+**Switch profiles.** Change the active mapping without restarting.
+
+```sh
+padctl list-mappings
+padctl switch fps              # remembered for your user
+padctl switch fps --persist    # also survives reboot (uses sudo)
+```
+
+**Change what games see.** Some devices offer other output profiles. On a wired Vader 5 Pro, `dualsense-edge-native` gives Steam a DualSense Edge with gyro and back paddles.
+
+```sh
+padctl output-profile list --device "Flydigi Vader 5 Pro"
+padctl output-profile select dualsense-edge-native --device "Flydigi Vader 5 Pro"
+```
+
+More: [mapping guide](https://bananasjim.github.io/padctl/mapping-guide.html) (tap/hold, macros, gyro joystick, adaptive triggers).
+
+## How it works
+
+Each controller has a **device TOML** that describes its USB/HID protocol: report
+layout, buttons, gyro, rumble commands and the virtual device to create. Your
+**mapping TOML** holds personal choices: remaps, layers, gyro and stick modes,
+macros. padctl grabs the physical device so games see only the virtual one, and
+handles hotplug and config reloads while running. Adding a controller usually
+means writing one device TOML, with no code.
+
+## Troubleshooting
+
+Start with `padctl doctor` and include its output in bug reports. For harder
+bugs, record a log:
+
+```sh
+padctl dump enable                          # turn logging on
+# reproduce the problem
+padctl dump export --period 30m -o bug.log  # attach bug.log to the issue
+```
+
+- **`padctl status` cannot connect.** Run `systemctl --user enable --now padctl.service`. For boot before login, run `sudo loginctl enable-linger $USER`.
+- **Permission denied on `hidraw`, `uinput` or `uhid`.** Run `sudo udevadm control --reload-rules && sudo udevadm trigger`, restart the service, replug.
+- **Controller seen but no config matched.** `padctl doctor` lists the device configs it found. If yours is missing, see [Help wanted](#help-wanted).
+- **Games still see the original controller.** Replug after the service starts. For source installs, re-run `sudo padctl install`.
+
+More: [troubleshooting guide](https://bananasjim.github.io/padctl/troubleshooting.html).
 
 ## Documentation
 
-Full documentation: [bananasjim.github.io/padctl](https://bananasjim.github.io/padctl/)
-
-- [Getting started](https://bananasjim.github.io/padctl/getting-started.html)
+- [Getting started](https://bananasjim.github.io/padctl/getting-started.html) (install details, CLI reference, services)
+- [Mapping guide](https://bananasjim.github.io/padctl/mapping-guide.html) and [mapping config reference](https://bananasjim.github.io/padctl/mapping-config.html)
 - [Device config reference](https://bananasjim.github.io/padctl/device-config.html)
-- [Mapping config reference](https://bananasjim.github.io/padctl/mapping-config.html)
 - [Supported devices](https://bananasjim.github.io/padctl/devices/)
+- [Full documentation](https://bananasjim.github.io/padctl/)
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on adding device configs or contributing code.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [contributing docs](https://bananasjim.github.io/padctl/contributing/), including the [agent guide](https://bananasjim.github.io/padctl/contributing/agent-guide.html) and [architecture](https://bananasjim.github.io/padctl/contributing/architecture.html).
 
 ## License
 
-LGPL-2.1-or-later — see [LICENSE](LICENSE).
+LGPL-2.1-or-later. See [LICENSE](LICENSE).

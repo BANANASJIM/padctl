@@ -29,5 +29,6 @@
   - [HID Reverse Engineering Guide](contributing/reverse-engineering.md)
   - [Device TOML from InputPlumber](contributing/device-toml-from-inputplumber.md)
   - [Reference Tables](contributing/reference-tables.md)
+  - [Architecture](contributing/architecture.md)
   - [Code Contributions](contributing/code-contributions.md)
   - [Release Process](contributing/release-process.md)
