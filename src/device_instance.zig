@@ -84,14 +84,6 @@ fn closedPollfd(_: *anyopaque) posix.pollfd {
 
 fn closedClose(_: *anyopaque) void {}
 
-/// Which interface the init sequence runs on. Without an explicit id it runs on
-/// every vendor interface, but it reads acknowledgements back, so a write-only
-/// one can never satisfy it.
-fn initTargetsInterface(init_cfg: device_cfg.InitConfig, iface: InterfaceConfig) bool {
-    if (init_cfg.interface) |init_iface| return iface.id == init_iface;
-    return std.mem.eql(u8, iface.class, "vendor") and iface.ep_in != null and iface.ep_out != null;
-}
-
 /// Start the periodic init keepalive, if configured, on the init interface.
 fn armInitKeepalive(allocator: std.mem.Allocator, loop: *EventLoop, cfg: *const DeviceConfig) !void {
     const init_cfg = cfg.device.init orelse return;
@@ -99,7 +91,7 @@ fn armInitKeepalive(allocator: std.mem.Allocator, loop: *EventLoop, cfg: *const 
     const interval_ms = init_cfg.keepalive_interval_ms orelse return;
     for (cfg.device.interface) |iface| {
         if (device_cfg.isSuppressClass(iface.class)) continue;
-        if (!initTargetsInterface(init_cfg, iface)) continue;
+        if (!device_cfg.initTargetsInterface(init_cfg, iface)) continue;
         const dev_idx = device_cfg.deviceIndexForInterface(cfg, iface.id) orelse continue;
         const bytes = try init_seq.parseHexBytes(allocator, hex);
         defer allocator.free(bytes);
@@ -352,7 +344,7 @@ pub const DeviceInstance = struct {
             for (cfg.device.interface) |iface| {
                 if (device_cfg.isSuppressClass(iface.class)) continue;
                 const dev_idx = device_cfg.deviceIndexForInterface(cfg, iface.id) orelse continue;
-                if (!initTargetsInterface(init_cfg, iface)) continue;
+                if (!device_cfg.initTargetsInterface(init_cfg, iface)) continue;
                 init_seq.runInitSequence(allocator, devices[dev_idx], init_cfg) catch |err| {
                     std.log.debug("init on interface {d}: {}", .{ iface.id, err });
                     return err;
@@ -910,7 +902,7 @@ pub const DeviceInstance = struct {
             for (self.device_cfg.device.interface) |iface| {
                 if (device_cfg.isSuppressClass(iface.class)) continue;
                 const dev_idx = device_cfg.deviceIndexForInterface(self.device_cfg, iface.id) orelse continue;
-                if (!initTargetsInterface(init_cfg, iface)) continue;
+                if (!device_cfg.initTargetsInterface(init_cfg, iface)) continue;
                 init_seq.runInitSequence(self.allocator, self.devices[dev_idx], init_cfg) catch |err| {
                     std.log.debug("re-init on interface {d}: {}", .{ iface.id, err });
                     return err;

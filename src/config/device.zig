@@ -55,6 +55,8 @@ pub const InitConfig = struct {
 
 pub const MIN_KEEPALIVE_INTERVAL_MS: i64 = 1000;
 pub const MAX_KEEPALIVE_INTERVAL_MS: i64 = 600000;
+/// Capacity of the runtime keepalive buffer.
+pub const MAX_KEEPALIVE_REPORT_SIZE: i64 = 64;
 
 /// Sent on the interface's hidraw node before any config is chosen.
 pub const ProbeConfig = struct {
@@ -427,6 +429,14 @@ pub fn usesLibusb(cfg: *const DeviceConfig) bool {
     return false;
 }
 
+/// Which interface the init sequence runs on. Without an explicit id it runs on
+/// every vendor interface, but it reads acknowledgements back, so a write-only
+/// one can never satisfy it.
+pub fn initTargetsInterface(init_cfg: InitConfig, iface: InterfaceConfig) bool {
+    if (init_cfg.interface) |init_iface| return iface.id == init_iface;
+    return std.mem.eql(u8, iface.class, "vendor") and iface.ep_in != null and iface.ep_out != null;
+}
+
 fn isSuppressInterface(cfg: *const DeviceConfig, iface_id: i64) bool {
     for (cfg.device.interface) |iface| {
         if (iface.id == iface_id) return isSuppressClass(iface.class);
@@ -577,6 +587,28 @@ pub fn validate(cfg: *const DeviceConfig) !void {
             const ms = init_cfg.keepalive_interval_ms.?;
             if (ms < MIN_KEEPALIVE_INTERVAL_MS or ms > MAX_KEEPALIVE_INTERVAL_MS)
                 return error.InvalidConfig;
+            if (init_cfg.report_size) |rs| {
+                if (rs > MAX_KEEPALIVE_REPORT_SIZE) {
+                    std.log.warn(
+                        "device '{s}': init.keepalive supports report_size up to {d}, got {d}",
+                        .{ cfg.device.name, MAX_KEEPALIVE_REPORT_SIZE, rs },
+                    );
+                    return error.InvalidConfig;
+                }
+            }
+            if (init_cfg.interface == null) {
+                var targets: usize = 0;
+                for (cfg.device.interface) |iface| {
+                    if (initTargetsInterface(init_cfg, iface)) targets += 1;
+                }
+                if (targets != 1) {
+                    std.log.warn(
+                        "device '{s}': init.keepalive without init.interface needs exactly one vendor interface with both endpoints, found {d}; set init.interface",
+                        .{ cfg.device.name, targets },
+                    );
+                    return error.InvalidConfig;
+                }
+            }
         }
         if (init_cfg.interface) |iface_id| {
             if (!interfaceExists(cfg, iface_id)) return error.InvalidConfig;
@@ -3489,7 +3521,9 @@ test "device: init keepalive validation" {
         \\pid = 2
         \\[[device.interface]]
         \\id = 0
-        \\class = "hid"
+        \\class = "vendor"
+        \\ep_in = 1
+        \\ep_out = 2
         \\[device.init]
         \\commands = ["0101"]
         \\
@@ -3516,6 +3550,50 @@ test "device: init keepalive validation" {
     const r = try parseString(allocator, ok);
     defer r.deinit();
     try std.testing.expectEqual(@as(?i64, 30000), r.value.device.init.?.keepalive_interval_ms);
+}
+
+test "device: init keepalive needs one runnable target" {
+    const allocator = std.testing.allocator;
+    const ka = "keepalive = \"0102\"\nkeepalive_interval_ms = 30000\n";
+    const tail =
+        \\[[report]]
+        \\name = "r"
+        \\interface = 0
+        \\size = 4
+    ;
+    const vendor_a = "[[device.interface]]\nid = 0\nclass = \"vendor\"\nep_in = 1\nep_out = 2\n";
+    const vendor_b = "[[device.interface]]\nid = 1\nclass = \"vendor\"\nep_in = 3\nep_out = 4\n";
+    const hid = "[[device.interface]]\nid = 0\nclass = \"hid\"\n";
+    const head = "[device]\nname = \"Test\"\nvid = 1\npid = 2\n";
+    const Case = struct { ifaces: []const u8, init: []const u8, ok: bool };
+    const cases = [_]Case{
+        // no implicit target
+        .{ .ifaces = hid, .init = ka, .ok = false },
+        // several implicit targets
+        .{ .ifaces = vendor_a ++ vendor_b, .init = ka, .ok = false },
+        // report_size beyond the keepalive buffer
+        .{ .ifaces = vendor_a, .init = ka ++ "report_size = 65\n", .ok = false },
+        .{ .ifaces = vendor_a, .init = ka ++ "report_size = 64\n", .ok = true },
+        // single implicit target, or an explicit one among several
+        .{ .ifaces = vendor_a, .init = ka, .ok = true },
+        .{ .ifaces = vendor_a ++ vendor_b, .init = ka ++ "interface = 1\n", .ok = true },
+    };
+    for (cases) |c| {
+        const src = try std.fmt.allocPrint(allocator, "{s}{s}[device.init]\ncommands = [\"0101\"]\n{s}{s}", .{ head, c.ifaces, c.init, tail });
+        defer allocator.free(src);
+        if (c.ok) {
+            const r = try parseString(allocator, src);
+            r.deinit();
+        } else {
+            try std.testing.expectError(error.InvalidConfig, parseString(allocator, src));
+        }
+    }
+}
+
+test "device: vader5-if2 keepalive config validates" {
+    const result = try parseFile(std.testing.allocator, "devices/flydigi/vader5-if2.toml");
+    defer result.deinit();
+    try std.testing.expect(result.value.device.init.?.keepalive != null);
 }
 
 test "device: fuzz parseString: no panic on arbitrary input" {
