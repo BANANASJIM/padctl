@@ -315,6 +315,16 @@ STOP commands remain immediate so a throttled PLAY cannot leave a motor
 running. Once the last successful physical state is already identical,
 including zero, padctl suppresses the redundant write.
 
+### LED Command
+
+A device supports mapping-driven LED colour when it declares `[commands.led]` with `{r:u8}`, `{g:u8}` and `{b:u8}` placeholders. Devices without it ignore `[led]` in a mapping (one warning at load).
+
+```toml
+[commands.led]
+interface = 3
+template = "02 00 04 ... {r:u8} {g:u8} {b:u8} ..."
+```
+
 ### Adaptive Trigger Commands
 
 DualSense-style adaptive triggers use a naming convention of `adaptive_trigger_<mode>`:

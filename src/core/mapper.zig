@@ -219,6 +219,8 @@ const GestureTokenTable = struct {
 pub const Mapper = struct {
     config: *const MappingConfig,
     layer: LayerState,
+    /// Bumped whenever the active layer may have changed.
+    layer_gen: u32 = 0,
     state: GamepadState,
     prev: GamepadState,
     gyro_proc: gyro.GyroProcessor,
@@ -354,6 +356,7 @@ pub const Mapper = struct {
     pub fn resetRuntimeState(self: *Mapper) void {
         self.layer.tap_hold = null;
         self.layer.toggled.clearRetainingCapacity();
+        self.layer_gen +%= 1;
         self.state = .{};
         self.prev = .{};
         self.gyro_proc.reset();
@@ -860,7 +863,12 @@ pub const Mapper = struct {
         return events;
     }
 
+    pub fn activeLayer(self: *const Mapper) ?*const LayerConfig {
+        return self.layer.getActive(self.config.layer orelse &.{});
+    }
+
     fn handleLayerActiveChanged(self: *Mapper, aux: *AuxEventList, now_ns: i128) void {
+        self.layer_gen +%= 1;
         self.gyro_proc.reset();
         self.last_gyro_joystick_axes = .{};
         self.stick_left.reset();

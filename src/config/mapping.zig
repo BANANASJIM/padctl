@@ -299,6 +299,43 @@ pub const AdaptiveTriggerConfig = struct {
     right: ?AdaptiveTriggerParamConfig = null,
 };
 
+pub const LedConfig = struct {
+    color: []const u8,
+    brightness: ?i64 = null,
+};
+
+pub const Rgb = struct { r: u8, g: u8, b: u8 };
+
+pub fn parseLedColor(s: []const u8) error{InvalidLedColor}!Rgb {
+    if (s.len != 7 or s[0] != '#') return error.InvalidLedColor;
+    const v = std.fmt.parseInt(u24, s[1..], 16) catch return error.InvalidLedColor;
+    return .{ .r = @intCast(v >> 16), .g = @intCast((v >> 8) & 0xff), .b = @intCast(v & 0xff) };
+}
+
+/// Colour with brightness applied. Assumes the config passed `validateLed`.
+pub fn ledRgb(led: *const LedConfig) Rgb {
+    const c = parseLedColor(led.color) catch return .{ .r = 0, .g = 0, .b = 0 };
+    const pct: u32 = @intCast(std.math.clamp(led.brightness orelse 100, 0, 100));
+    return .{
+        .r = @intCast((@as(u32, c.r) * pct + 50) / 100),
+        .g = @intCast((@as(u32, c.g) * pct + 50) / 100),
+        .b = @intCast((@as(u32, c.b) * pct + 50) / 100),
+    };
+}
+
+fn validateLed(led: *const LedConfig) !void {
+    _ = try parseLedColor(led.color);
+    if (led.brightness) |b| {
+        if (b < 0 or b > 100) return error.InvalidLedBrightness;
+    }
+}
+
+pub fn hasAnyLed(cfg: *const MappingConfig) bool {
+    if (cfg.led != null) return true;
+    for (cfg.layer orelse &.{}) |l| if (l.led != null) return true;
+    return false;
+}
+
 pub const LayerConfig = struct {
     name: []const u8,
     trigger: []const u8,
@@ -312,6 +349,7 @@ pub const LayerConfig = struct {
     stick_right: ?StickConfig = null,
     dpad: ?DpadConfig = null,
     adaptive_trigger: ?AdaptiveTriggerConfig = null,
+    led: ?LedConfig = null,
 };
 
 pub const MappingConfig = struct {
@@ -324,6 +362,7 @@ pub const MappingConfig = struct {
     layer: ?[]const LayerConfig = null,
     macro: ?[]const Macro = null,
     adaptive_trigger: ?AdaptiveTriggerConfig = null,
+    led: ?LedConfig = null,
     trigger_threshold: ?u8 = null,
     // Global default for implicit delay (ms) between adjacent emitting macro
     // steps. Per-macro `step_delay` overrides this. null / 0 → no insertion
@@ -679,6 +718,7 @@ fn allowlistFor(header: []const u8) ?[]const []const u8 {
     if (std.mem.eql(u8, header, "stick")) return sf(StickPairConfig);
     if (std.mem.eql(u8, header, "stick.left") or std.mem.eql(u8, header, "stick.right")) return sf(StickConfig);
     if (std.mem.eql(u8, header, "dpad")) return sf(DpadConfig);
+    if (std.mem.eql(u8, header, "led")) return sf(LedConfig);
     if (std.mem.eql(u8, header, "adaptive_trigger")) return sf(AdaptiveTriggerConfig);
     if (std.mem.eql(u8, header, "adaptive_trigger.left") or
         std.mem.eql(u8, header, "adaptive_trigger.right")) return sf(AdaptiveTriggerParamConfig);
@@ -689,6 +729,7 @@ fn allowlistFor(header: []const u8) ?[]const []const u8 {
     if (std.mem.eql(u8, header, "layer.stick_left") or
         std.mem.eql(u8, header, "layer.stick_right")) return sf(StickConfig);
     if (std.mem.eql(u8, header, "layer.dpad")) return sf(DpadConfig);
+    if (std.mem.eql(u8, header, "layer.led")) return sf(LedConfig);
     if (std.mem.eql(u8, header, "layer.adaptive_trigger")) return sf(AdaptiveTriggerConfig);
     if (std.mem.eql(u8, header, "layer.adaptive_trigger.left") or
         std.mem.eql(u8, header, "layer.adaptive_trigger.right")) return sf(AdaptiveTriggerParamConfig);
@@ -923,6 +964,7 @@ pub fn validate(cfg: *const MappingConfig) !void {
         try checkRemapGestures(cfg, m, true);
     }
     if (cfg.adaptive_trigger) |*at| try validateAdaptiveTrigger(at);
+    if (cfg.led) |*l| try validateLed(l);
     if (cfg.gyro) |*g| try validateGyroConfig(g, cfg.trigger_threshold);
 
     if (needsTriggerThresholdWarn(cfg)) {
@@ -969,11 +1011,64 @@ pub fn validate(cfg: *const MappingConfig) !void {
             try checkRemapGestures(cfg, m, false);
         }
         if (layer.adaptive_trigger) |*at| try validateAdaptiveTrigger(at);
+        if (layer.led) |*l| try validateLed(l);
         if (layer.gyro) |*g| try validateGyroConfig(g, cfg.trigger_threshold);
     }
 }
 
 // --- tests ---
+
+test "led: parses top-level and layer led" {
+    const allocator = std.testing.allocator;
+    const result = try parseString(allocator,
+        \\[led]
+        \\color = "#FF8000"
+        \\brightness = 50
+        \\
+        \\[[layer]]
+        \\name = "aim"
+        \\trigger = "LT"
+        \\
+        \\[layer.led]
+        \\color = "#0000ff"
+    );
+    defer result.deinit();
+    try validate(&result.value);
+    const rgb = ledRgb(&result.value.led.?);
+    try std.testing.expectEqual(Rgb{ .r = 128, .g = 64, .b = 0 }, rgb);
+    const l = result.value.layer.?[0].led.?;
+    try std.testing.expectEqual(Rgb{ .r = 0, .g = 0, .b = 255 }, ledRgb(&l));
+    try std.testing.expect(hasAnyLed(&result.value));
+}
+
+test "led: rejects bad colour and brightness with specific errors" {
+    const allocator = std.testing.allocator;
+    const bad_colors = [_][]const u8{ "red", "ff0000", "#ff00", "#gg0000", "#ff00000" };
+    for (bad_colors) |c| {
+        try std.testing.expectError(error.InvalidLedColor, parseLedColor(c));
+    }
+    const r1 = try parseString(allocator,
+        \\[led]
+        \\color = "#ff0000"
+        \\brightness = 101
+    );
+    defer r1.deinit();
+    try std.testing.expectError(error.InvalidLedBrightness, validate(&r1.value));
+    const r2 = try parseString(allocator,
+        \\[[layer]]
+        \\name = "a"
+        \\trigger = "LT"
+        \\[layer.led]
+        \\color = "nope"
+    );
+    defer r2.deinit();
+    try std.testing.expectError(error.InvalidLedColor, validate(&r2.value));
+}
+
+test "led: brightness defaults to 100 and 0 yields black" {
+    try std.testing.expectEqual(Rgb{ .r = 1, .g = 2, .b = 3 }, ledRgb(&.{ .color = "#010203" }));
+    try std.testing.expectEqual(Rgb{ .r = 0, .g = 0, .b = 0 }, ledRgb(&.{ .color = "#ffffff", .brightness = 0 }));
+}
 
 const test_toml_basic =
     \\name = "test"
