@@ -232,7 +232,7 @@ test "DRT: production interpreter matches reference oracle on random packets" {
 
             for (0..1000) |_| {
                 random.bytes(pkt);
-                if (cr.src.match) |m| {
+                for (cr.src.match orelse &.{}) |m| {
                     const off: usize = @intCast(m.offset);
                     for (m.expect, 0..) |byte, i| {
                         if (off + i < pkt.len) pkt[off + i] = @intCast(byte);
@@ -282,7 +282,7 @@ test "DRT: structured random packets — valid field values at correct offsets" 
             for (0..200) |_| {
                 @memset(pkt, 0);
 
-                if (cr.src.match) |m| {
+                for (cr.src.match orelse &.{}) |m| {
                     const off: usize = @intCast(m.offset);
                     for (m.expect, 0..) |byte, i| {
                         if (off + i < pkt.len) pkt[off + i] = @intCast(byte);

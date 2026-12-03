@@ -240,7 +240,7 @@ fn buildTestPacket(cr: *const CompiledReport, mode: PacketMode, buf: []u8) void 
     @memset(buf[0..size], 0);
 
     // Fill match bytes
-    if (cr.src.match) |m| {
+    for (cr.src.match orelse &.{}) |m| {
         const off: usize = @intCast(m.offset);
         for (m.expect, 0..) |byte, i| {
             buf[off + i] = @intCast(byte);
@@ -598,7 +598,7 @@ fn runAllDevicesRandom() !void {
                 rng.bytes(packet_buf[0..size]);
 
                 // Fix match bytes so the report actually matches
-                if (cr.src.match) |m| {
+                for (cr.src.match orelse &.{}) |m| {
                     const off: usize = @intCast(m.offset);
                     for (m.expect, 0..) |byte, i| {
                         packet_buf[off + i] = @intCast(byte);
@@ -649,7 +649,7 @@ fn buildStructuredPacket(cr: *const CompiledReport, rng: std.Random, buf: []u8) 
     @memset(buf[0..size], 0);
 
     // Fix match bytes first.
-    if (cr.src.match) |m| {
+    for (cr.src.match orelse &.{}) |m| {
         const off: usize = @intCast(m.offset);
         for (m.expect, 0..) |byte, i| buf[off + i] = @intCast(byte);
     }

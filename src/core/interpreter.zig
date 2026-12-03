@@ -510,8 +510,8 @@ pub const Interpreter = struct {
         for (self.compiled[0..self.report_count]) |*cr| {
             if (cr.src.interface != @as(i64, interface_id)) continue;
             if (first == null) first = cr.src;
-            if (cr.src.match) |m| {
-                if (!checkMatch(m, raw)) continue;
+            if (cr.src.match) |ms| {
+                if (!checkMatches(ms, raw)) continue;
             }
             if (raw.len < @as(usize, @intCast(cr.src.size))) return .{ .too_short = cr.src };
             verifyChecksumCompiled(cr, raw) catch return .{ .bad_checksum = cr.src };
@@ -522,14 +522,19 @@ pub const Interpreter = struct {
     pub fn matchReport(self: *const Interpreter, interface_id: u8, raw: []const u8) ?*const CompiledReport {
         for (self.compiled[0..self.report_count]) |*cr| {
             if (cr.src.interface != @as(i64, interface_id)) continue;
-            if (cr.src.match) |m| {
-                if (!checkMatch(m, raw)) continue;
+            if (cr.src.match) |ms| {
+                if (!checkMatches(ms, raw)) continue;
             }
             return cr;
         }
         return null;
     }
 };
+
+fn checkMatches(ms: []const device.MatchConfig, raw: []const u8) bool {
+    for (ms) |m| if (!checkMatch(m, raw)) return false;
+    return true;
+}
 
 fn checkMatch(m: device.MatchConfig, raw: []const u8) bool {
     const off: usize = @intCast(m.offset);
@@ -778,6 +783,17 @@ test "interpreter: wrong interface_id returns null" {
     const raw = makeIf1Sample();
     const result = try interp.processReport(0, &raw); // IF0, no match
     try testing.expectEqual(@as(?GamepadStateDelta, null), result);
+}
+
+test "interpreter: array match requires every element" {
+    const ms = [_]device.MatchConfig{
+        .{ .offset = 0, .expect = &.{0x10} },
+        .{ .offset = 3, .expect = &.{ 0x3c, 0xe0 } },
+    };
+    try testing.expect(checkMatches(&ms, &.{ 0x10, 0x91, 0x37, 0x3c, 0xe0 }));
+    try testing.expect(!checkMatches(&ms, &.{ 0x11, 0x91, 0x37, 0x3c, 0xe0 }));
+    try testing.expect(!checkMatches(&ms, &.{ 0x10, 0x91, 0x37, 0x3d, 0xe0 }));
+    try testing.expect(!checkMatches(&ms, &.{ 0x10, 0x91, 0x37, 0x3c }));
 }
 
 test "interpreter: different interface_id matches different report" {

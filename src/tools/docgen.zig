@@ -43,11 +43,15 @@ pub fn generateDevicePage(
             report.name, report.size, report.interface,
         });
 
-        if (report.match) |m| {
-            try writer.print("Match: byte[{d}] = ", .{m.offset});
-            for (m.expect, 0..) |b, i| {
-                if (i > 0) try writer.writeAll(", ");
-                try writer.print("`0x{x:0>2}`", .{@as(u64, @intCast(b))});
+        if (report.match) |ms| {
+            try writer.writeAll(if (ms.len > 1) "Match (all of): " else "Match: ");
+            for (ms, 0..) |m, mi| {
+                if (mi > 0) try writer.writeAll("; ");
+                try writer.print("byte[{d}] = ", .{m.offset});
+                for (m.expect, 0..) |b, i| {
+                    if (i > 0) try writer.writeAll(", ");
+                    try writer.print("`0x{x:0>2}`", .{@as(u64, @intCast(b))});
+                }
             }
             try writer.writeAll("\n\n");
         }
@@ -374,6 +378,18 @@ test "docgen: generateDevicePage contains VID:PID" {
 
     const out = buf.items;
     try std.testing.expect(std.mem.indexOf(u8, out, "0x054c:0x0ce6") != null);
+}
+
+test "docgen: array match lists every condition" {
+    const allocator = std.testing.allocator;
+    const src = try std.mem.replaceOwned(u8, allocator, test_toml, "[report.match]\noffset = 0\nexpect = [0x01]\n", "match = [{ offset = 0, expect = [0x01] }, { offset = 3, expect = [0x3c, 0xe0] }]\n");
+    defer allocator.free(src);
+    const parsed = try device.parseString(allocator, src);
+    defer parsed.deinit();
+    var buf: std.ArrayList(u8) = .{};
+    defer buf.deinit(allocator);
+    try generateDevicePage(&parsed.value, "sony", buf.writer(allocator));
+    try std.testing.expect(std.mem.indexOf(u8, buf.items, "Match (all of): byte[0] = `0x01`; byte[3] = `0x3c`, `0xe0`") != null);
 }
 
 test "docgen: generateDevicePage field table row count" {

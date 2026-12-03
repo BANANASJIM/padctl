@@ -60,7 +60,7 @@ test "property: config self-consistency — field bounds within report size" {
             }
 
             // match.offset + match.expect.len <= report.size
-            if (report.match) |match| {
+            for (report.match orelse &.{}) |match| {
                 const match_offset: usize = @intCast(match.offset);
                 if (match_offset + match.expect.len > size) {
                     std.debug.print("FAIL: {s} match offset={d}+len={d} > report.size={d}\n", .{ path, match_offset, match.expect.len, size });

@@ -108,6 +108,20 @@ Disambiguates reports when multiple share an interface.
 | `offset` | integer | Byte position to inspect |
 | `expect` | integer[] | Expected bytes at that offset |
 
+`match` is either one table or an array of them. With an array, every element must match (AND); separate `[[report]]` entries remain alternatives (OR).
+
+```toml
+# single condition
+[report.match]
+offset = 0
+expect = [0x01]
+
+# several conditions, all required
+match = [{ offset = 0, expect = [0x10] }, { offset = 3, expect = [0x3c, 0xe0] }]
+```
+
+The array form is a `match = [...]` key written directly under `[[report]]`, before any sub-table such as `[report.fields]`. An empty array is rejected.
+
 ### `[report.fields]`
 
 Inline table mapping field names to their layout:
