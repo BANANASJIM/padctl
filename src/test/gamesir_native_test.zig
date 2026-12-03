@@ -41,10 +41,10 @@ fn putBe(raw: []u8, offset: usize, v: i16) void {
     raw[offset + 1] = @intCast(u & 0xff);
 }
 
-const paths = [_][]const u8{g7_path};
+const paths = [_][]const u8{ g7_path, tarantula_path };
 
 test "GameSir native: mode switch write and identity" {
-    const pids = [_]i64{0x10b8};
+    const pids = [_]i64{ 0x10b8, 0x103c };
     for (paths, pids) |path, pid| {
         const parsed = try device.parseFile(testing.allocator, path);
         defer parsed.deinit();
