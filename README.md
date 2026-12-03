@@ -65,7 +65,7 @@ Contributions for any controller are welcome. Most devices need only one TOML fi
 | Flydigi Direwolf 4 (37d7:2414) | Likely TOML only | Raw reports with M1/M2 |
 | GameSir G7 Pro (wired) | Draft config | Hardware test ([#519](https://github.com/BANANASJIM/padctl/issues/519), [#523](https://github.com/BANANASJIM/padctl/issues/523)) |
 | GameSir Cyclone 2 | Likely TOML only | Raw reports incl. back buttons and gyro. [Evidence](https://github.com/libsdl-org/SDL/issues/15596) |
-| GameSir Tarantula Pro 8K (3537:103d) | Likely TOML only | Raw reports. [Evidence](https://github.com/broroeror/gamesir-linux-tools) |
+| GameSir Tarantula Pro 8K (PC mode, 3537:103d) | Config added, experimental, untested on hardware — reports welcome; use `--config devices/gamesir/tarantula-pro-8k.toml` | Hardware test: heartbeat necessity, stick direction, C1-C4/T1-T3. [Evidence](https://github.com/broroeror/gamesir-linux-tools) |
 | 8BitDo Ultimate 2 Wireless, Ultimate 2C, Ultimate 3 | Configs added from SDL's driver, untested | Confirm buttons, paddles and report IDs; gyro is parsed but not output yet. [Evidence](https://github.com/ValveSoftware/steam-devices/issues/64) |
 | 8BitDo Pro 2 / Pro 3 | Existing config for 2dc8:6003 (Pro 2 per SDL) covers basic input; extended mode (paddles, gyro) needs reading a feature report, which padctl cannot do yet | Raw reports with paddles and gyro |
 | Razer Wolverine V3 Pro (PC Tournament) | Draft, needs code | Descriptors and raw reports ([#520](https://github.com/BANANASJIM/padctl/issues/520), [#522](https://github.com/BANANASJIM/padctl/issues/522)) |
