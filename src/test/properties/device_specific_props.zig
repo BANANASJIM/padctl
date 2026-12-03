@@ -97,7 +97,7 @@ const cases = [_]DeviceCase{
         .match_offset = 0,
         .match_byte = 0x01,
         .size = 64,
-        .lt_offset = 9,
+        .lt_offset = 8,
         .lt_val = 90,
     },
     .{
@@ -106,7 +106,7 @@ const cases = [_]DeviceCase{
         .match_offset = 0,
         .match_byte = 0x01,
         .size = 64,
-        .lt_offset = 9,
+        .lt_offset = 8,
         .lt_val = 77,
     },
 };
