@@ -594,7 +594,9 @@ pub fn validate(cfg: *const DeviceConfig) !void {
             const match_end = probe.reply.offset + @as(i64, @intCast(probe.reply.expect.len));
             if (n <= probe.id_offset or n < match_end or n > 64) return error.InvalidConfig;
         }
+        if (probe.reply.mask != null) return error.InvalidConfig;
         if (probe.reply_exclude) |ex| {
+            if (ex.mask != null) return error.InvalidConfig;
             if (ex.offset < 0 or ex.offset >= 64 or ex.expect.len == 0) return error.InvalidConfig;
             for (ex.expect) |b| if (b < 0 or b > 255) return error.InvalidConfig;
         }
@@ -4691,6 +4693,12 @@ test "device: [device.probe] parses and is validated" {
     const short_reply = try std.mem.replaceOwned(u8, allocator, base, "id_offset = 3", "id_offset = 3\nreply_size = 10");
     defer allocator.free(short_reply);
     try std.testing.expectError(error.InvalidConfig, parseString(allocator, short_reply));
+    const masked_reply = try std.mem.replaceOwned(u8, allocator, base, "reply = { offset = 15, expect = [0xec] }", "reply = { offset = 15, expect = [0xec], mask = [0xff] }");
+    defer allocator.free(masked_reply);
+    try std.testing.expectError(error.InvalidConfig, parseString(allocator, masked_reply));
+    const masked_exclude = try std.mem.replaceOwned(u8, allocator, base, "id_offset = 3", "id_offset = 3\nreply_exclude = { offset = 0, expect = [0x01], mask = [0xff] }");
+    defer allocator.free(masked_exclude);
+    try std.testing.expectError(error.InvalidConfig, parseString(allocator, masked_exclude));
     const bad_cmd = try std.mem.replaceOwned(u8, allocator, base, "command = \"05 ec 00\"", "command = \"05 e\"");
     defer allocator.free(bad_cmd);
     try std.testing.expectError(error.InvalidConfig, parseString(allocator, bad_cmd));

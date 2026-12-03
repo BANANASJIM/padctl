@@ -12,7 +12,7 @@
 
 ## Report: `telemetry` (64 bytes, interface 0)
 
-Match: byte[0] = `0x10`, `0x00`, `0x00`, `0x3c`, `0xe0`
+Match: byte[0] = `0x10`, `??`, `??`, `0x3c`, `0xe0`
 
 ### Fields
 

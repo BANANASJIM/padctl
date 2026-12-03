@@ -47,7 +47,13 @@ pub fn generateDevicePage(
             try writer.print("Match: byte[{d}] = ", .{m.offset});
             for (m.expect, 0..) |b, i| {
                 if (i > 0) try writer.writeAll(", ");
-                try writer.print("`0x{x:0>2}`", .{@as(u64, @intCast(b))});
+                const mk: i64 = if (m.mask) |mask| mask[i] else 0xff;
+                if (mk == 0) {
+                    try writer.writeAll("`??`");
+                } else {
+                    try writer.print("`0x{x:0>2}`", .{@as(u64, @intCast(b))});
+                    if (mk != 0xff) try writer.print(" (mask `0x{x:0>2}`)", .{@as(u64, @intCast(mk))});
+                }
             }
             try writer.writeAll("\n\n");
         }

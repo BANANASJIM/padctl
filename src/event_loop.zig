@@ -490,7 +490,15 @@ fn logUnmatchedReports(tag: []const u8, interface_id: u8, reason: interpreter_mo
                 var fbs = std.io.fixedBufferStream(&match_buf);
                 const wr = fbs.writer();
                 wr.print("bytes", .{}) catch {};
-                for (m.expect) |b| wr.print(" {x:0>2}", .{@as(u8, @intCast(b))}) catch {};
+                for (m.expect, 0..) |b, i| {
+                    const mk: i64 = if (m.mask) |mask| mask[i] else 0xff;
+                    if (mk == 0) {
+                        wr.writeAll(" ??") catch {};
+                    } else {
+                        wr.print(" {x:0>2}", .{@as(u8, @intCast(b))}) catch {};
+                        if (mk != 0xff) wr.print("/{x:0>2}", .{@as(u8, @intCast(mk))}) catch {};
+                    }
+                }
                 wr.print(" at offset {d}", .{m.offset}) catch {};
                 break :blk fbs.getWritten();
             };
