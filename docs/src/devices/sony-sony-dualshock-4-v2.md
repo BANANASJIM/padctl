@@ -18,10 +18,10 @@ Match: byte[0] = `0x01`
 
 | Name | Offset | Type | Transform |
 |------|--------|------|-----------|
-| `touch1_contact` | 37 | `u8` | — |
+| `touch1_contact` | 39 | `u8` | — |
 | `accel_x` | 19 | `i16le` | — |
 | `left_x` | 1 | `u8` | scale(-32768, 32767) |
-| `touch0_contact` | 33 | `u8` | — |
+| `touch0_contact` | 35 | `u8` | — |
 | `lt` | 8 | `u8` | — |
 | `accel_y` | 21 | `i16le` | — |
 | `accel_z` | 23 | `i16le` | — |
@@ -63,10 +63,10 @@ Match: byte[0] = `0x11`
 
 | Name | Offset | Type | Transform |
 |------|--------|------|-----------|
-| `touch1_contact` | 39 | `u8` | — |
+| `touch1_contact` | 41 | `u8` | — |
 | `accel_x` | 21 | `i16le` | — |
 | `left_x` | 3 | `u8` | scale(-32768, 32767) |
-| `touch0_contact` | 35 | `u8` | — |
+| `touch0_contact` | 37 | `u8` | — |
 | `lt` | 10 | `u8` | — |
 | `accel_y` | 23 | `i16le` | — |
 | `accel_z` | 25 | `i16le` | — |
