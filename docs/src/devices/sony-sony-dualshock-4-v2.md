@@ -104,8 +104,8 @@ Source: offset 7, size 3 byte(s)
 
 | Name | Interface | Template |
 |------|-----------|----------|
-| `led` | 0 | `05 ff 00 00 00 00 {r:u8} {g:u8} {b:u8} 00 00 00 00 00 00 00 ...` |
-| `rumble` | 0 | `05 ff 00 00 {weak:u8} {strong:u8} 00 00 00 00 00 00 00 00 00...` |
+| `led` | 0 | `05 02 00 00 00 00 {r:u8} {g:u8} {b:u8} 00 00 00 00 00 00 00 ...` |
+| `rumble` | 0 | `05 01 00 00 {weak:u8} {strong:u8} 00 00 00 00 00 00 00 00 00...` |
 
 ## Output Capabilities
 

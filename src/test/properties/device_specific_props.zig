@@ -380,3 +380,63 @@ test "dualsense: adaptive_trigger_feedback substitution is position-sensitive" {
     try testing.expectEqual(@as(u8, 70), correct[12]);
     try testing.expectEqual(@as(u8, 200), swapped[12]);
 }
+
+test "dualshock4: trigger and IMU decode from a kernel-layout USB report" {
+    const allocator = testing.allocator;
+    inline for (.{ "devices/sony/dualshock4.toml", "devices/sony/dualshock4-v2.toml" }) |path| {
+        const parsed = try device_mod.parseFile(allocator, path);
+        defer parsed.deinit();
+        const interp = Interpreter.init(&parsed.value);
+
+        // hid-playstation dualshock4_input_report_usb: id, x y rx ry, buttons[3],
+        // z rz, timestamp[2], temperature, gyro[3], accel[3].
+        var pkt = [_]u8{0} ** 64;
+        pkt[0] = 0x01;
+        pkt[8] = 0x11; // z
+        pkt[9] = 0x22; // rz
+        writeI16le(&pkt, 13, 101);
+        writeI16le(&pkt, 15, -102);
+        writeI16le(&pkt, 17, 103);
+        writeI16le(&pkt, 19, 201);
+        writeI16le(&pkt, 21, -202);
+        writeI16le(&pkt, 23, 203);
+
+        const d = (try interp.processReport(0, &pkt)).?;
+        try testing.expectEqual(@as(?u8, 0x11), d.lt);
+        try testing.expectEqual(@as(?u8, 0x22), d.rt);
+        try testing.expectEqual(@as(?i16, 101), d.gyro_x);
+        try testing.expectEqual(@as(?i16, -102), d.gyro_y);
+        try testing.expectEqual(@as(?i16, 103), d.gyro_z);
+        try testing.expectEqual(@as(?i16, 201), d.accel_x);
+        try testing.expectEqual(@as(?i16, -202), d.accel_y);
+        try testing.expectEqual(@as(?i16, 203), d.accel_z);
+    }
+}
+
+test "dualshock4: rumble and led commands set only their own valid flag" {
+    const allocator = testing.allocator;
+    inline for (.{ "devices/sony/dualshock4.toml", "devices/sony/dualshock4-v2.toml" }) |path| {
+        const parsed = try device_mod.parseFile(allocator, path);
+        defer parsed.deinit();
+        const cmds = parsed.value.commands orelse return error.NoCommands;
+
+        const rumble = try command.fillTemplate(allocator, (cmds.map.get("rumble") orelse return error.NoCmd).template, &.{
+            p("weak", 0x33), p("strong", 0x44),
+        });
+        defer allocator.free(rumble);
+        try testing.expectEqual(@as(u8, 0x05), rumble[0]);
+        try testing.expectEqual(@as(u8, 0x01), rumble[1]); // DS4_OUTPUT_VALID_FLAG0_MOTOR
+        try testing.expectEqual(@as(u8, 0x33), rumble[4]);
+        try testing.expectEqual(@as(u8, 0x44), rumble[5]);
+
+        const led = try command.fillTemplate(allocator, (cmds.map.get("led") orelse return error.NoCmd).template, &.{
+            p("r", 1), p("g", 2), p("b", 3),
+        });
+        defer allocator.free(led);
+        try testing.expectEqual(@as(u8, 0x05), led[0]);
+        try testing.expectEqual(@as(u8, 0x02), led[1]); // DS4_OUTPUT_VALID_FLAG0_LED
+        try testing.expectEqual(@as(u8, 1), led[6]);
+        try testing.expectEqual(@as(u8, 2), led[7]);
+        try testing.expectEqual(@as(u8, 3), led[8]);
+    }
+}

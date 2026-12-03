@@ -91,11 +91,11 @@ expect = { offset = 74, type = "u32le" }
 # --- Commands (USB Report ID 0x05, 32-byte output) ---
 [commands.rumble]
 interface = 0
-template = "05 ff 00 00 {weak:u8} {strong:u8} 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
+template = "05 01 00 00 {weak:u8} {strong:u8} 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
 
 [commands.led]
 interface = 0
-template = "05 ff 00 00 00 00 {r:u8} {g:u8} {b:u8} 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
+template = "05 02 00 00 00 00 {r:u8} {g:u8} {b:u8} 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
 
 # --- Output device ---
 [output]
