@@ -66,7 +66,8 @@ Contributions for any controller are welcome. Most devices need only one TOML fi
 | GameSir G7 Pro (wired) | Draft config | Hardware test ([#519](https://github.com/BANANASJIM/padctl/issues/519), [#523](https://github.com/BANANASJIM/padctl/issues/523)) |
 | GameSir Cyclone 2 | Likely TOML only | Raw reports incl. back buttons and gyro. [Evidence](https://github.com/libsdl-org/SDL/issues/15596) |
 | GameSir Tarantula Pro 8K (3537:103d) | Likely TOML only | Raw reports. [Evidence](https://github.com/broroeror/gamesir-linux-tools) |
-| 8BitDo Ultimate 2 / Pro 2 | Likely TOML only (DInput mode) | Raw reports with paddles and gyro. [Evidence](https://github.com/ValveSoftware/steam-devices/issues/64) |
+| 8BitDo Ultimate 2 Wireless, Ultimate 2C, Ultimate 3 | Configs added from SDL's driver, untested | Confirm buttons, paddles and report IDs; gyro is parsed but not output yet. [Evidence](https://github.com/ValveSoftware/steam-devices/issues/64) |
+| 8BitDo Pro 2 / Pro 3 | Needs code (feature-report read to enable extended mode) | Raw reports with paddles and gyro |
 | Razer Wolverine V3 Pro (PC Tournament) | Draft, needs code | Descriptors and raw reports ([#520](https://github.com/BANANASJIM/padctl/issues/520), [#522](https://github.com/BANANASJIM/padctl/issues/522)) |
 | Turtle Beach Rematch, Nacon Revolution 5 Pro, Machenike | Protocol unknown | `lsusb -v`, descriptors, raw reports |
 | Your controller | n/a | Open an issue with `lsusb -v`, the report descriptor and a capture |
