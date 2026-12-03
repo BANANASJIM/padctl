@@ -434,12 +434,15 @@ fn logUnmatchedReports(tag: []const u8, interface_id: u8, reason: interpreter_mo
         .no_bytes_match => |r| {
             var match_buf: [96]u8 = undefined;
             const match_desc: []const u8 = blk: {
-                const m = r.match orelse break :blk "no match bytes";
+                const ms = r.match orelse break :blk "no match bytes";
                 var fbs = std.io.fixedBufferStream(&match_buf);
                 const wr = fbs.writer();
-                wr.print("bytes", .{}) catch {};
-                for (m.expect) |b| wr.print(" {x:0>2}", .{@as(u8, @intCast(b))}) catch {};
-                wr.print(" at offset {d}", .{m.offset}) catch {};
+                for (ms, 0..) |m, mi| {
+                    if (mi > 0) wr.writeAll(" and ") catch {};
+                    wr.print("bytes", .{}) catch {};
+                    for (m.expect) |b| wr.print(" {x:0>2}", .{@as(u8, @intCast(b))}) catch {};
+                    wr.print(" at offset {d}", .{m.offset}) catch {};
+                }
                 break :blk fbs.getWritten();
             };
             std.log.warn(

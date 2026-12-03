@@ -549,7 +549,7 @@ fn buildPacketFromDelta(cr: *const CompiledReport, delta: GamepadStateDelta, buf
                 buf[cbg.src_off + i] = 0;
             }
             // Restore match bytes if they overlap with button_group source
-            if (cr.src.match) |m| {
+            for (cr.src.match orelse &.{}) |m| {
                 const moff: usize = @intCast(m.offset);
                 for (m.expect, 0..) |byte, i| {
                     const pos = moff + i;
@@ -1027,7 +1027,7 @@ test "l3_e2e: generative full pipeline for all device configs with mapping" {
         // Persistent packet buffer — accumulates state across frames
         var persistent_packet: [4096]u8 = undefined;
         @memset(persistent_packet[0..report_size], 0);
-        if (cr.src.match) |m| {
+        for (cr.src.match orelse &.{}) |m| {
             const off: usize = @intCast(m.offset);
             for (m.expect, 0..) |byte, i| {
                 persistent_packet[off + i] = @intCast(byte);
@@ -1445,7 +1445,7 @@ test "l3_e2e: fully generated random device config + random mapping — DRT" {
         // Persistent packet buffer
         var persistent_packet: [4096]u8 = undefined;
         @memset(persistent_packet[0..report_size], 0);
-        if (cr.src.match) |m| {
+        for (cr.src.match orelse &.{}) |m| {
             const off: usize = @intCast(m.offset);
             for (m.expect, 0..) |byte, i| {
                 persistent_packet[off + i] = @intCast(byte);

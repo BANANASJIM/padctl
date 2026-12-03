@@ -112,6 +112,7 @@ pub const testing_support = struct {
     pub const aux_drt = @import("test/aux_drt.zig");
     pub const interpreter_e2e_test = @import("test/interpreter_e2e_test.zig");
     pub const mapper_e2e_test = @import("test/mapper_e2e_test.zig");
+    pub const g7_pro_test = @import("test/g7_pro_test.zig");
     pub const gamesir_tarantula_test = @import("test/gamesir_tarantula_test.zig");
     pub const gamesir_native_test = @import("test/gamesir_native_test.zig");
     pub const gamesir_cyclone2_test = @import("test/gamesir_cyclone2_test.zig");

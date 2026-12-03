@@ -17,6 +17,7 @@
   - [GameSir Cyclone 2 (2.4G dongle)](devices/gamesir-gamesir-cyclone-2-2-4g-dongle.md)
   - [GameSir Cyclone 2 (wired)](devices/gamesir-gamesir-cyclone-2-wired.md)
   - [GameSir G7 Pro 8K (native mode)](devices/gamesir-gamesir-g7-pro-8k-native-mode.md)
+  - [GameSir G7 Pro Amazon (wired)](devices/gamesir-gamesir-g7-pro-amazon-wired.md)
   - [GameSir Tarantula Pro 8K (non-PC mode)](devices/gamesir-gamesir-tarantula-pro-8k-non-pc-mode.md)
   - [GameSir Tarantula Pro 8K (PC mode)](devices/gamesir-gamesir-tarantula-pro-8k-pc-mode.md)
   - [HORI Horipad Steam](devices/hori-hori-horipad-steam.md)

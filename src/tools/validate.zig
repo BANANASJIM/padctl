@@ -41,6 +41,14 @@ fn isValidChecksumAlgo(algo: []const u8) bool {
     return false;
 }
 
+fn sameMatches(a: []const device.MatchConfig, b: []const device.MatchConfig) bool {
+    if (a.len != b.len) return false;
+    for (a, b) |x, y| {
+        if (x.offset != y.offset or !std.mem.eql(i64, x.expect, y.expect)) return false;
+    }
+    return true;
+}
+
 fn addError(
     errors: *std.ArrayList(ValidationError),
     allocator: std.mem.Allocator,
@@ -90,9 +98,8 @@ fn validateExtended(
         for (cfg.report[i + 1 ..]) |r2| {
             const m2 = r2.match orelse continue;
             if (r1.interface != r2.interface) continue;
-            if (m1.offset != m2.offset) continue;
-            if (!std.mem.eql(i64, m1.expect, m2.expect)) continue;
-            try addError(errors, allocator, file, "reports '{s}' and '{s}' have identical match conditions (interface {d}, offset {d})", .{ r1.name, r2.name, r1.interface, m1.offset });
+            if (!sameMatches(m1, m2)) continue;
+            try addError(errors, allocator, file, "reports '{s}' and '{s}' have identical match conditions (interface {d}, offset {d})", .{ r1.name, r2.name, r1.interface, m1[0].offset });
         }
     }
 

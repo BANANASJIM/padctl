@@ -152,7 +152,7 @@ test "device_specific: axis extraction non-null for each device config" {
         // Find the compiled report for this case's interface + match byte
         for (interp.compiled[0..interp.report_count]) |*cr| {
             if (cr.src.interface != @as(i64, c.iface)) continue;
-            const m = cr.src.match orelse continue;
+            const m = (cr.src.match orelse continue)[0];
             if (m.offset != c.match_offset) continue;
             if (m.expect.len < 1 or m.expect[0] != c.match_byte) continue;
 
