@@ -167,7 +167,7 @@ pub const ReportConfig = struct {
         const mapped = try toml.HashMap(ReportPlain).tomlIntoStruct(ctx, &holder);
         const plain = mapped.map.get("report").?;
         var out: ReportConfig = undefined;
-        inline for (std.meta.fields(ReportPlain)) |f| @field(out, f.name) = @field(plain, f.name);
+        inline for (std.meta.fields(ReportConfig)) |f| @field(out, f.name) = @field(plain, f.name);
         return out;
     }
 };

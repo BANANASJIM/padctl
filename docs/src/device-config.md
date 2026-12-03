@@ -108,7 +108,7 @@ Disambiguates reports when multiple share an interface.
 | `offset` | integer | Byte position to inspect |
 | `expect` | integer[] | Expected bytes at that offset |
 
-`match` is either one table or an array of them. With an array, every element must match (AND); separate `[[report]]` entries remain alternatives (OR).
+`match` is either one table or an array of them. With an array, every element must match (AND); separate `[[report]]` entries remain alternatives (OR). The array may be written inline or as `[[report.match]]` (array of tables), which is the same AND form.
 
 ```toml
 # single condition
