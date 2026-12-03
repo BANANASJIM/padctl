@@ -96,7 +96,7 @@ fn armInitKeepalive(allocator: std.mem.Allocator, loop: *EventLoop, cfg: *const 
         const bytes = try init_seq.parseHexBytes(allocator, hex);
         defer allocator.free(bytes);
         const report_size: usize = if (init_cfg.report_size) |rs| @intCast(rs) else 0;
-        loop.armKeepalive(dev_idx, bytes, report_size, @intCast(interval_ms));
+        loop.armKeepaliveEx(dev_idx, bytes, report_size, @intCast(interval_ms), init_cfg.keepalive_counter, init_cfg.keepalive_burst);
         return;
     }
 }
