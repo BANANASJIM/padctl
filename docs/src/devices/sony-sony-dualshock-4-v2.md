@@ -18,19 +18,19 @@ Match: byte[0] = `0x01`
 
 | Name | Offset | Type | Transform |
 |------|--------|------|-----------|
-| `touch1_contact` | 37 | `u8` | — |
-| `accel_x` | 20 | `i16le` | — |
+| `touch1_contact` | 39 | `u8` | — |
+| `accel_x` | 19 | `i16le` | — |
 | `left_x` | 1 | `u8` | scale(-32768, 32767) |
-| `touch0_contact` | 33 | `u8` | — |
-| `lt` | 9 | `u8` | — |
-| `accel_y` | 22 | `i16le` | — |
-| `accel_z` | 24 | `i16le` | — |
-| `gyro_z` | 18 | `i16le` | — |
-| `gyro_x` | 14 | `i16le` | — |
+| `touch0_contact` | 35 | `u8` | — |
+| `lt` | 8 | `u8` | — |
+| `accel_y` | 21 | `i16le` | — |
+| `accel_z` | 23 | `i16le` | — |
+| `gyro_z` | 17 | `i16le` | — |
+| `gyro_x` | 13 | `i16le` | — |
 | `battery_level` | bits[30,0,4] | `unsigned` | — |
 | `right_x` | 3 | `u8` | scale(-32768, 32767) |
-| `rt` | 10 | `u8` | — |
-| `gyro_y` | 16 | `i16le` | — |
+| `rt` | 9 | `u8` | — |
+| `gyro_y` | 15 | `i16le` | — |
 | `left_y` | 2 | `u8` | scale(-32768, 32767), negate |
 | `right_y` | 4 | `u8` | scale(-32768, 32767), negate |
 
@@ -63,19 +63,19 @@ Match: byte[0] = `0x11`
 
 | Name | Offset | Type | Transform |
 |------|--------|------|-----------|
-| `touch1_contact` | 39 | `u8` | — |
-| `accel_x` | 22 | `i16le` | — |
+| `touch1_contact` | 41 | `u8` | — |
+| `accel_x` | 21 | `i16le` | — |
 | `left_x` | 3 | `u8` | scale(-32768, 32767) |
-| `touch0_contact` | 35 | `u8` | — |
-| `lt` | 11 | `u8` | — |
-| `accel_y` | 24 | `i16le` | — |
-| `accel_z` | 26 | `i16le` | — |
-| `gyro_z` | 20 | `i16le` | — |
-| `gyro_x` | 16 | `i16le` | — |
+| `touch0_contact` | 37 | `u8` | — |
+| `lt` | 10 | `u8` | — |
+| `accel_y` | 23 | `i16le` | — |
+| `accel_z` | 25 | `i16le` | — |
+| `gyro_z` | 19 | `i16le` | — |
+| `gyro_x` | 15 | `i16le` | — |
 | `battery_level` | bits[32,0,4] | `unsigned` | — |
 | `right_x` | 5 | `u8` | scale(-32768, 32767) |
-| `rt` | 12 | `u8` | — |
-| `gyro_y` | 18 | `i16le` | — |
+| `rt` | 11 | `u8` | — |
+| `gyro_y` | 17 | `i16le` | — |
 | `left_y` | 4 | `u8` | scale(-32768, 32767), negate |
 | `right_y` | 6 | `u8` | scale(-32768, 32767), negate |
 
@@ -104,8 +104,8 @@ Source: offset 7, size 3 byte(s)
 
 | Name | Interface | Template |
 |------|-----------|----------|
-| `led` | 0 | `05 ff 00 00 00 00 {r:u8} {g:u8} {b:u8} 00 00 00 00 00 00 00 ...` |
-| `rumble` | 0 | `05 ff 00 00 {weak:u8} {strong:u8} 00 00 00 00 00 00 00 00 00...` |
+| `led` | 0 | `05 02 00 00 00 00 {r:u8} {g:u8} {b:u8} 00 00 00 00 00 00 00 ...` |
+| `rumble` | 0 | `05 01 00 00 {weak:u8} {strong:u8} 00 00 00 00 00 00 00 00 00...` |
 
 ## Output Capabilities
 
