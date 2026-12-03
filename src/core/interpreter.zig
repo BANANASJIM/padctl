@@ -535,7 +535,8 @@ fn checkMatch(m: device.MatchConfig, raw: []const u8) bool {
     const off: usize = @intCast(m.offset);
     if (raw.len < off + m.expect.len) return false;
     for (m.expect, 0..) |byte, i| {
-        if (raw[off + i] != @as(u8, @intCast(byte))) return false;
+        const mask: u8 = if (m.mask) |mk| @intCast(mk[i]) else 0xff;
+        if (raw[off + i] & mask != @as(u8, @intCast(byte)) & mask) return false;
     }
     return true;
 }
@@ -778,6 +779,14 @@ test "interpreter: wrong interface_id returns null" {
     const raw = makeIf1Sample();
     const result = try interp.processReport(0, &raw); // IF0, no match
     try testing.expectEqual(@as(?GamepadStateDelta, null), result);
+}
+
+test "interpreter: match mask ignores unmasked bytes" {
+    const m = device.MatchConfig{ .offset = 0, .expect = &.{ 0x10, 0, 0, 0x3c }, .mask = &.{ 0xff, 0, 0, 0xff } };
+    try testing.expect(checkMatch(m, &.{ 0x10, 0x91, 0x37, 0x3c }));
+    try testing.expect(checkMatch(m, &.{ 0x10, 0x01, 0x02, 0x3c }));
+    try testing.expect(!checkMatch(m, &.{ 0x11, 0x91, 0x37, 0x3c }));
+    try testing.expect(!checkMatch(m, &.{ 0x10, 0x91, 0x37, 0x3d }));
 }
 
 test "interpreter: different interface_id matches different report" {

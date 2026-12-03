@@ -104,6 +104,9 @@ pub const DeviceInfo = struct {
 pub const MatchConfig = struct {
     offset: i64,
     expect: []const i64,
+    /// Per-byte AND mask applied to both the report and `expect`; same length
+    /// as `expect`. Omitted means every bit is compared.
+    mask: ?[]const i64 = null,
 };
 
 pub const FieldConfig = struct {
@@ -749,6 +752,12 @@ pub fn validate(cfg: *const DeviceConfig) !void {
             if (m.offset < 0) return error.InvalidConfig;
             for (m.expect) |byte| {
                 if (byte < 0 or byte > 255) return error.InvalidConfig;
+            }
+            if (m.mask) |mask| {
+                if (mask.len != m.expect.len) return error.InvalidConfig;
+                for (mask) |byte| {
+                    if (byte < 0 or byte > 255) return error.InvalidConfig;
+                }
             }
             if (m.offset + @as(i64, @intCast(m.expect.len)) > report.size) return error.InvalidConfig;
         }

@@ -107,6 +107,7 @@ Disambiguates reports when multiple share an interface.
 |-------|------|-------------|
 | `offset` | integer | Byte position to inspect |
 | `expect` | integer[] | Expected bytes at that offset |
+| `mask` | integer[], optional | Same length as `expect`; each report byte and expected byte is ANDed with it before comparing. Use `0` to ignore a byte. Default: compare all bits |
 
 ### `[report.fields]`
 
