@@ -18,19 +18,20 @@ Match: byte[0] = `0x01`
 
 | Name | Offset | Type | Transform |
 |------|--------|------|-----------|
+| `dpad` | bits[5,0,4] | `unsigned` | — |
 | `touch1_contact` | 37 | `u8` | — |
 | `accel_x` | 20 | `i16le` | — |
 | `left_x` | 1 | `u8` | scale(-32768, 32767) |
 | `touch0_contact` | 33 | `u8` | — |
 | `lt` | 9 | `u8` | — |
 | `accel_y` | 22 | `i16le` | — |
-| `accel_z` | 24 | `i16le` | — |
 | `gyro_z` | 18 | `i16le` | — |
 | `gyro_x` | 14 | `i16le` | — |
+| `gyro_y` | 16 | `i16le` | — |
 | `battery_level` | bits[30,0,4] | `unsigned` | — |
 | `right_x` | 3 | `u8` | scale(-32768, 32767) |
+| `accel_z` | 24 | `i16le` | — |
 | `rt` | 10 | `u8` | — |
-| `gyro_y` | 16 | `i16le` | — |
 | `left_y` | 2 | `u8` | scale(-32768, 32767), negate |
 | `right_y` | 4 | `u8` | scale(-32768, 32767), negate |
 
@@ -63,19 +64,20 @@ Match: byte[0] = `0x11`
 
 | Name | Offset | Type | Transform |
 |------|--------|------|-----------|
+| `dpad` | bits[7,0,4] | `unsigned` | — |
 | `touch1_contact` | 39 | `u8` | — |
 | `accel_x` | 22 | `i16le` | — |
 | `left_x` | 3 | `u8` | scale(-32768, 32767) |
 | `touch0_contact` | 35 | `u8` | — |
 | `lt` | 11 | `u8` | — |
 | `accel_y` | 24 | `i16le` | — |
-| `accel_z` | 26 | `i16le` | — |
 | `gyro_z` | 20 | `i16le` | — |
 | `gyro_x` | 16 | `i16le` | — |
+| `gyro_y` | 18 | `i16le` | — |
 | `battery_level` | bits[32,0,4] | `unsigned` | — |
 | `right_x` | 5 | `u8` | scale(-32768, 32767) |
+| `accel_z` | 26 | `i16le` | — |
 | `rt` | 12 | `u8` | — |
-| `gyro_y` | 18 | `i16le` | — |
 | `left_y` | 4 | `u8` | scale(-32768, 32767), negate |
 | `right_y` | 6 | `u8` | scale(-32768, 32767), negate |
 
