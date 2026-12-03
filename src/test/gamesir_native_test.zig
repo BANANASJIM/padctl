@@ -5,6 +5,7 @@ const Interpreter = @import("../core/interpreter.zig").Interpreter;
 const state = @import("../core/state.zig");
 
 const g7_path = "devices/gamesir/g7-pro-8k-native.toml";
+const tarantula_path = "devices/gamesir/tarantula-pro-8k-non-pc.toml";
 const iface = 0;
 
 fn btn(id: state.ButtonId) u64 {
