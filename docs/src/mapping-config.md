@@ -305,11 +305,11 @@ color = "#0000ff"
 | `color` | string | required | `"#rrggbb"` |
 | `brightness` | integer | `100` | `0`–`100`, scales r/g/b before sending |
 
-An invalid colour or an out-of-range brightness fails validation at load. A layer without `[layer.led]` keeps the base colour.
+An invalid colour or an out-of-range brightness fails validation at load. A layer without `[layer.led]` keeps the base colour. If the mapping has no base `[led]`, leaving a layer (or switching to a mapping without `[led]`) keeps the last colour on the device; there is no "off" colour to restore.
 
 ## `[adaptive_trigger]`
 
-DualSense adaptive trigger configuration.
+DualSense adaptive trigger configuration. A base `[adaptive_trigger]` is re-applied when a layer exits, and `adaptive_trigger_off` is sent when switching to a mapping without one.
 
 ```toml
 [adaptive_trigger]

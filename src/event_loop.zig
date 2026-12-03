@@ -473,7 +473,7 @@ pub const EventLoop = struct {
     /// Periodic timerfd for the init keepalive command (slot 5).
     keepalive_fd: posix.fd_t,
     keepalive: ?Keepalive = null,
-    synced_layer: ?*const mapping_mod.LayerConfig = null,
+    synced_layer_gen: u32 = 0,
     output_applied: output_state.Applied = .{},
     /// State machine that tracks per-effect deadlines and decides when
     /// to fire a stop frame. See src/core/rumble_scheduler.zig.
@@ -897,9 +897,10 @@ pub const EventLoop = struct {
         const alloc = ctx.allocator orelse return;
         const dcfg = ctx.device_config orelse return;
         const mcfg = ctx.mapping_config orelse return;
+        const gen: u32 = if (ctx.mapper) |m| m.layer_gen else 0;
+        if (!force and gen == self.synced_layer_gen) return;
+        self.synced_layer_gen = gen;
         const active = if (ctx.mapper) |m| m.activeLayer() else null;
-        if (!force and active == self.synced_layer) return;
-        self.synced_layer = active;
         output_state.syncLayerOutput(ctx.devices, alloc, dcfg, mcfg, active, &self.output_applied);
     }
 
@@ -2310,6 +2311,98 @@ test "event_loop: applyAdaptiveTrigger: custom command_prefix routes correctly" 
     try testing.expectEqual(@as(u8, 0xaa), mock_dev.write_log.items[0]);
     try testing.expectEqual(@as(u8, 10), mock_dev.write_log.items[1]);
     try testing.expectEqual(@as(u8, 20), mock_dev.write_log.items[2]);
+}
+
+test "event_loop: layer LED is applied on enter and base restored on exit" {
+    const allocator = testing.allocator;
+
+    const dev_toml =
+        \\[device]
+        \\name = "T"
+        \\vid = 1
+        \\pid = 2
+        \\[[device.interface]]
+        \\id = 0
+        \\class = "hid"
+        \\[[report]]
+        \\name = "r"
+        \\interface = 0
+        \\size = 1
+        \\[report.button_group]
+        \\source = { offset = 0, size = 1 }
+        \\map = { A = 0 }
+        \\[commands.led]
+        \\interface = 0
+        \\template = "aa {r:u8} {g:u8} {b:u8}"
+    ;
+    const map_toml =
+        \\[led]
+        \\color = "#102030"
+        \\[[layer]]
+        \\name = "l"
+        \\trigger = "A"
+        \\activation = "toggle"
+        \\[layer.led]
+        \\color = "#ff0080"
+    ;
+    const parsed_dev = try device_mod.parseString(allocator, dev_toml);
+    defer parsed_dev.deinit();
+    const parsed_map = try mapping_mod.parseString(allocator, map_toml);
+    defer parsed_map.deinit();
+    const interp = Interpreter.init(&parsed_dev.value);
+
+    var probe = try EventLoop.initManaged();
+    var m = try mapper_mod.Mapper.init(&parsed_map.value, probe.macro_timer_fd, allocator);
+    defer m.deinit();
+    probe.deinit();
+
+    const base = [_]u8{ 0xaa, 0x10, 0x20, 0x30 };
+    const layer = [_]u8{ 0xaa, 0xff, 0x00, 0x80 };
+    const press = [_]u8{0x01};
+    const release = [_]u8{0x00};
+
+    const Runner = struct {
+        fn run(a: std.mem.Allocator, frames: []const []const u8, mapper: *mapper_mod.Mapper, dcfg: *const DeviceConfig, mcfg: *const MappingConfig, ip: *const Interpreter) ![]u8 {
+            var loop = try EventLoop.initManaged();
+            defer loop.deinit();
+            var mock = try MockDeviceIO.init(a, frames);
+            defer mock.deinit();
+            const dev = mock.deviceIO();
+            try loop.addDevice(dev);
+            var out = MockOutput.init(a);
+            defer out.deinit();
+            try mock.signal();
+            var devs = [_]DeviceIO{dev};
+            const elc = EventLoopContext{
+                .devices = &devs,
+                .interpreter = ip,
+                .output = out.outputDevice(),
+                .mapper = mapper,
+                .allocator = a,
+                .device_config = dcfg,
+                .mapping_config = mcfg,
+                .poll_timeout_ms = 100,
+            };
+            const T = struct {
+                fn go(l: *EventLoop, c: EventLoopContext) void {
+                    l.run(c) catch {};
+                }
+            };
+            const thread = try std.Thread.spawn(.{}, T.go, .{ &loop, elc });
+            std.Thread.sleep(100 * std.time.ns_per_ms);
+            loop.stop();
+            thread.join();
+            return a.dupe(u8, mock.write_log.items);
+        }
+    };
+
+    const enter_log = try Runner.run(allocator, &.{ &press, &release }, &m, &parsed_dev.value, &parsed_map.value, &interp);
+    defer allocator.free(enter_log);
+    try testing.expectEqualSlices(u8, &(base ++ layer), enter_log);
+
+    const exit_log = try Runner.run(allocator, &.{ &press, &release }, &m, &parsed_dev.value, &parsed_map.value, &interp);
+    defer allocator.free(exit_log);
+    try testing.expectEqualSlices(u8, &(layer ++ base), exit_log);
 }
 
 test "event_loop: stuck rumble flushes the flight recorder once per episode" {

@@ -750,9 +750,7 @@ pub const DeviceInstance = struct {
                         old.deinit();
                     }
                     new_mapper.seedInputState(self.loop.gamepad_state);
-                    self.mapper = new_mapper;
-                    self.mapping_cfg = new;
-                    output_state.warnIfLedUnsupported(self.device_cfg, new);
+                    self.installMapping(new_mapper, new);
                 } else |err| {
                     std.log.err("mapping hot-swap failed: {}", .{err});
                 }
@@ -834,6 +832,13 @@ pub const DeviceInstance = struct {
         var buf: [mapping_mod.AUX_KEY_CODES_MAX]u16 = undefined;
         const key_codes = mapping_mod.buildAuxKeyCodes(caps, &buf);
         self.aux_dev = try AuxDevice.create(key_codes, caps.needs_rel);
+    }
+
+    /// Single install point for a new mapping; warns about unsupported LED use.
+    pub fn installMapping(self: *DeviceInstance, new_mapper: Mapper, mcfg: *const MappingConfig) void {
+        self.mapper = new_mapper;
+        self.mapping_cfg = mcfg;
+        output_state.warnIfLedUnsupported(self.device_cfg, mcfg);
     }
 
     pub fn quiesceOutputs(self: *DeviceInstance, options: QuiesceOptions) void {
