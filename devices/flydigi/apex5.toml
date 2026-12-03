@@ -22,18 +22,18 @@ class = "hid"
 # SDL's "enhanced mode" is the acquire command (1c): without it the pad keeps
 # sending only its 20-byte XInput report on IF0. Replies are not awaited: they
 # arrive on report 04 and the pad takes the acquire without a handshake.
-# Checksums are the 8-bit sum over cmd..payload, as on vader5-if2.toml.
+# Commands are byte-identical to SDL's (no checksums).
 [device.init]
 interface = 2
 report_size = 32
 commands = [
-    "03 5aa5 0102 03",
-    "03 5aa5 1002 12",
-    "03 5aa5 1c17 01 53444c 00000000000000000000000000000000 00 17",
+    "03 5aa5 0102 00",
+    "03 5aa5 10",
+    "03 5aa5 1c17 01 53444c 0000000000000000000000000000000000000000000000",
 ]
 require_response = false
 # SDL re-sends the acquire every 30 s and re-acquires after 1 s without input.
-keepalive = "03 5aa5 1c17 01 53444c 00000000000000000000000000000000 00 17"
+keepalive = "03 5aa5 1c17 01 53444c 0000000000000000000000000000000000000000000000"
 keepalive_interval_ms = 30000
 
 [[report]]
