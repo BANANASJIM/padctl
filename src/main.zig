@@ -206,6 +206,7 @@ pub const debug = struct {
 };
 
 pub const event_loop = @import("event_loop.zig");
+pub const output_state = @import("output_state.zig");
 pub const init_seq = @import("init.zig");
 pub const device_instance = @import("device_instance.zig");
 pub const supervisor = @import("supervisor.zig");

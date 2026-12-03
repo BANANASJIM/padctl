@@ -3,6 +3,7 @@ const builtin = @import("builtin");
 const posix = std.posix;
 
 const DeviceIO = @import("io/device_io.zig").DeviceIO;
+const output_state = @import("output_state.zig");
 const HidrawDevice = @import("io/hidraw.zig").HidrawDevice;
 const UsbrawDevice = @import("io/usbraw.zig").UsbrawDevice;
 const UsbrawSuppress = @import("io/usbraw.zig").UsbrawSuppress;
@@ -641,6 +642,7 @@ pub const DeviceInstance = struct {
             null;
 
         if (mapper != null) {
+            output_state.warnIfLedUnsupported(cfg, init_mapping.?);
             std.log.info("device \"{s}\": mapping loaded", .{cfg.device.name});
         } else {
             std.log.info("device \"{s}\": passthrough (no mapping)", .{cfg.device.name});
@@ -750,6 +752,7 @@ pub const DeviceInstance = struct {
                     new_mapper.seedInputState(self.loop.gamepad_state);
                     self.mapper = new_mapper;
                     self.mapping_cfg = new;
+                    output_state.warnIfLedUnsupported(self.device_cfg, new);
                 } else |err| {
                     std.log.err("mapping hot-swap failed: {}", .{err});
                 }

@@ -860,6 +860,10 @@ pub const Mapper = struct {
         return events;
     }
 
+    pub fn activeLayer(self: *const Mapper) ?*const LayerConfig {
+        return self.layer.getActive(self.config.layer orelse &.{});
+    }
+
     fn handleLayerActiveChanged(self: *Mapper, aux: *AuxEventList, now_ns: i128) void {
         self.gyro_proc.reset();
         self.last_gyro_joystick_axes = .{};

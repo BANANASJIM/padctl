@@ -265,9 +265,13 @@ mode = "arrows"
 suppress_gamepad = true
 ```
 
+### `[layer.led]`
+
+Per-layer LED override. Same fields as top-level `[led]`. Applied when the layer becomes active; the base `[led]` is restored when it deactivates.
+
 ### `[layer.adaptive_trigger]`
 
-Per-layer adaptive trigger override. Same fields as top-level `[adaptive_trigger]`.
+Per-layer adaptive trigger override. Same fields as top-level `[adaptive_trigger]`. Applied when the layer becomes active; on exit the base `[adaptive_trigger]` is restored (or triggers are switched off if only the layer configured them).
 
 ```toml
 [layer.adaptive_trigger]
@@ -278,6 +282,30 @@ start    = 30
 end      = 120
 strength = 200
 ```
+
+## `[led]`
+
+Static LED colour, sent at startup, after a mapping switch, after a reconnect, and on layer enter/exit. Requires the device config to declare `[commands.led]` (for example DualSense); otherwise padctl logs one warning and ignores it.
+
+```toml
+[led]
+color = "#ff8000"
+brightness = 60
+
+[[layer]]
+name = "aim"
+trigger = "LT"
+
+[layer.led]
+color = "#0000ff"
+```
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `color` | string | required | `"#rrggbb"` |
+| `brightness` | integer | `100` | `0`–`100`, scales r/g/b before sending |
+
+An invalid colour or an out-of-range brightness fails validation at load. A layer without `[layer.led]` keeps the base colour.
 
 ## `[adaptive_trigger]`
 
