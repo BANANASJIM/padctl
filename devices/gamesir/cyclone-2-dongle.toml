@@ -1,0 +1,92 @@
+# GameSir Cyclone 2, 2.4G dongle XInput mode 3537:100b, vendor stream on interface 1.
+# Layout source (pinned commit 947aa648204ebb8b79ad69907b1d4ba125f0cfbb):
+# https://github.com/broroeror/gamesir-linux-tools/blob/947aa648204ebb8b79ad69907b1d4ba125f0cfbb/vendors/gamesir/enhanced.py
+#   parse_enhanced (lines 36-92) for the 0x12 report, _heartbeat (lines 95-101) for `0f f2`.
+# Report 0x12 on the 0xfff0 vendor collection, 63 bytes plus ID; sticks, hat, triggers and
+# the pre-binding block match docs/PROTOCOL.md "State report 0x12" in
+# https://github.com/MiguelSanzBr/gamesir-cyclone2-linux (commit 24da19371d931d4b74ee6144524e7b442b63c12a).
+# Interface 1 comes from packaging/hid-bpf/0010-GameSir__Cyclone-2.bpf.c (same pinned commit),
+# which names both PIDs and patches that interface's descriptor; the 0xfff0 collection
+# sharing it is inferred from the Tarantula descriptor, not read from a Cyclone dump.
+# Input only: no register writes or profile switches.
+# Prototype: no local hardware validation. Whether the stream needs the keepalive
+# is unestablished; the reference reader sends it.
+
+[device]
+name = "GameSir Cyclone 2 (2.4G dongle)"
+vid = 0x3537
+pid = 0x100b
+# xpad also binds interface 0 in this mode and would duplicate the pad.
+block_kernel_drivers = ["xpad"]
+
+[[device.interface]]
+id = 1
+class = "hid"
+
+[device.init]
+interface = 1
+report_size = 64
+keepalive = "0ff2"
+keepalive_interval_ms = 500
+
+[[report]]
+name = "state"
+interface = 1
+size = 64
+
+[report.match]
+offset = 0
+expect = [0x12]
+
+[report.fields]
+# Processed stick axes (bytes 1-4) rest at 128, range 0..255. Direction of Y is
+# unconfirmed; no inversion is applied.
+left_x = { offset = 1, type = "u8", transform = "scale(-32768, 32767)" }
+left_y = { offset = 2, type = "u8", transform = "scale(-32768, 32767)" }
+right_x = { offset = 3, type = "u8", transform = "scale(-32768, 32767)" }
+right_y = { offset = 4, type = "u8", transform = "scale(-32768, 32767)" }
+lt = { offset = 8, type = "u8" }
+rt = { offset = 9, type = "u8" }
+# Hat in the low nibble: 0..7 clockwise from up; 8 and 15 are neutral.
+dpad = { bits = [58, 0, 4] }
+
+# Bytes 58-60 are the pre-binding block: 58 hat + face, 59 shoulders/stick
+# clicks/View/Menu, 60 Home/Share/L4/R4/M. Byte 61 is not a button byte here.
+# Bits 2 and 3 of byte 59 are digital LT/RT and are left to the analog axes.
+# Share is exposed as Capture; L4/R4/M take M1/M2/Paddle1.
+[report.button_group]
+source = { offset = 58, size = 3 }
+map = { X = 4, A = 5, B = 6, Y = 7, LB = 8, RB = 9, Select = 12, Start = 13, LS = 14, RS = 15, Home = 16, Capture = 17, M1 = 19, M2 = 20, Paddle1 = 21 }
+
+[output]
+name = "Xbox Elite Series 2 GameSir"
+vid = 0x045e
+pid = 0x0b00
+
+[output.axes]
+left_x = { code = "ABS_X", min = -32768, max = 32767, fuzz = 16, flat = 128 }
+left_y = { code = "ABS_Y", min = -32768, max = 32767, fuzz = 16, flat = 128 }
+right_x = { code = "ABS_RX", min = -32768, max = 32767, fuzz = 16, flat = 128 }
+right_y = { code = "ABS_RY", min = -32768, max = 32767, fuzz = 16, flat = 128 }
+lt = { code = "ABS_Z", min = 0, max = 255 }
+rt = { code = "ABS_RZ", min = 0, max = 255 }
+
+[output.buttons]
+A = "BTN_SOUTH"
+B = "BTN_EAST"
+X = "BTN_NORTH"
+Y = "BTN_WEST"
+LB = "BTN_TL"
+RB = "BTN_TR"
+Select = "BTN_SELECT"
+Start = "BTN_START"
+LS = "BTN_THUMBL"
+RS = "BTN_THUMBR"
+Home = "BTN_MODE"
+Capture = "BTN_MISC"
+M1 = "BTN_TRIGGER_HAPPY1"
+M2 = "BTN_TRIGGER_HAPPY2"
+Paddle1 = "BTN_TRIGGER_HAPPY5"
+
+[output.dpad]
+type = "hat"

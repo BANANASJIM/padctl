@@ -1,0 +1,100 @@
+# GameSir Tarantula Pro 8K, non-PC mode 3537:103c (auto-detected host mode), wired.
+# Layout source (pinned commit b0ccb9ef0fb3ee86aee690535ed232b81af776f0, zlib):
+# https://github.com/libsdl-org/SDL/blob/b0ccb9ef0fb3ee86aee690535ed232b81af776f0/src/joystick/hidapi/SDL_hidapi_gamesir.c
+#   SDL binds 3537:103c to the same driver as the G7 Pro 8K (USB_PRODUCT_GAMESIR_GAMEPAD_TARANTULA_8K)
+#   and exposes L5-L8 on it in addition (GetJoystickButtonCount, lines 399-409).
+#   Mode switch lines 174-195, report decode lines 533-778, framing lines 987-999.
+# Descriptor evidence (gamesir-linux-tools docs/RESEARCH.md, "the 103c mode"): IF0 is HID with
+# a 0xfff0 vendor collection, out 0xa2 / in 0x43, 36-byte payload. That note only saw the plain
+# 0x01 gamepad stream; nothing was written to the pad, so 0x43 was never triggered there.
+# Input and IMU only. Prototype: no local hardware validation.
+
+[device]
+name = "GameSir Tarantula Pro 8K (non-PC mode)"
+vid = 0x3537
+pid = 0x103c
+
+[[device.interface]]
+id = 0
+class = "hid"
+
+# Mode switch: SDL only checks that the write succeeds and never reads a reply.
+[device.init]
+interface = 0
+commands = ["a20100"]
+report_size = 37
+
+[[report]]
+name = "state"
+interface = 0
+size = 37
+
+[report.match]
+offset = 0
+expect = [0x43, 0xa1, 0xc8]
+
+[report.fields]
+# Sticks are signed 16-bit big-endian with Y positive up; negate for evdev.
+left_x = { offset = 7, type = "i16be" }
+left_y = { offset = 9, type = "i16be", transform = "negate" }
+right_x = { offset = 11, type = "i16be" }
+right_y = { offset = 13, type = "i16be", transform = "negate" }
+lt = { offset = 15, type = "u8" }
+rt = { offset = 16, type = "u8" }
+# The hat is 1-based (0 neutral, 1 up .. 8 up-left); scale(-1, 14) subtracts 1,
+# so neutral becomes negative and 1..8 become 0..7.
+dpad = { bits = [5, 0, 4], transform = "scale(-1, 14)" }
+accel_x = { offset = 17, type = "i16be" }
+accel_y = { offset = 19, type = "i16be" }
+accel_z = { offset = 21, type = "i16be" }
+gyro_x = { offset = 23, type = "i16be" }
+gyro_y = { offset = 25, type = "i16be" }
+gyro_z = { offset = 27, type = "i16be" }
+
+# Bytes 3-6, bit index = 8 * (byte - 3) + bit. Digital L2/R2 (byte 4 bits 0-1),
+# C/Z (byte 3), M and Mute (byte 5) are left out; triggers are analog above.
+# Share is exposed as Capture; L4-L8 and R4-R7 take the next free ids in order:
+# L4 R4 L5 R5 = M1-M4, L6 R6 L7 R7 = Paddle1-4, L8 = LM. Which physical button is
+# which of L4-L8 is not evidenced; R8 does not exist in the reference.
+[report.button_group]
+source = { offset = 3, size = 4 }
+map = { A = 0, B = 1, X = 3, Y = 4, LB = 6, RB = 7, Select = 10, Start = 11, Home = 12, LS = 13, RS = 14, Capture = 15, M1 = 22, M2 = 23, M3 = 24, M4 = 25, Paddle1 = 26, Paddle2 = 27, Paddle3 = 28, Paddle4 = 29, LM = 30 }
+
+[output]
+name = "Xbox Elite Series 2 GameSir"
+vid = 0x045e
+pid = 0x0b00
+
+[output.axes]
+left_x = { code = "ABS_X", min = -32768, max = 32767, fuzz = 16, flat = 128 }
+left_y = { code = "ABS_Y", min = -32768, max = 32767, fuzz = 16, flat = 128 }
+right_x = { code = "ABS_RX", min = -32768, max = 32767, fuzz = 16, flat = 128 }
+right_y = { code = "ABS_RY", min = -32768, max = 32767, fuzz = 16, flat = 128 }
+lt = { code = "ABS_Z", min = 0, max = 255 }
+rt = { code = "ABS_RZ", min = 0, max = 255 }
+
+[output.buttons]
+A = "BTN_SOUTH"
+B = "BTN_EAST"
+X = "BTN_NORTH"
+Y = "BTN_WEST"
+LB = "BTN_TL"
+RB = "BTN_TR"
+Select = "BTN_SELECT"
+Start = "BTN_START"
+LS = "BTN_THUMBL"
+RS = "BTN_THUMBR"
+Home = "BTN_MODE"
+Capture = "BTN_MISC"
+M1 = "BTN_TRIGGER_HAPPY1"
+M2 = "BTN_TRIGGER_HAPPY2"
+M3 = "BTN_TRIGGER_HAPPY3"
+M4 = "BTN_TRIGGER_HAPPY4"
+Paddle1 = "BTN_TRIGGER_HAPPY5"
+Paddle2 = "BTN_TRIGGER_HAPPY6"
+Paddle3 = "BTN_TRIGGER_HAPPY7"
+Paddle4 = "BTN_TRIGGER_HAPPY8"
+LM = "BTN_TRIGGER_HAPPY9"
+
+[output.dpad]
+type = "hat"
