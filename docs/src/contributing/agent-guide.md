@@ -30,7 +30,7 @@ Read the [Device Config Guide](device-config-guide.md) and the [Device Config Re
 Features that exist, all in the reference:
 
 - `[[device.interface]]` with `hid`, `vendor` and `suppress` classes.
-- `[device.init]`: `commands`, `response_prefix`, `require_response`, `feature_report`, `keepalive` with `keepalive_interval_ms`.
+- `[device.init]`: `commands`, `response_prefix`, `require_response`, `feature_report`, `keepalive` with `keepalive_interval_ms`, optional `keepalive_counter` and `keepalive_burst`.
 - `[device.probe]` to tell apart pads behind one receiver, and several configs for one VID/PID.
 - `[[report]]` with `[report.match]`, `[report.fields]`, bit fields, the transform DSL and `[report.button_group]`.
 - `[report.checksum]`.

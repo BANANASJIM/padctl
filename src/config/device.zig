@@ -51,10 +51,29 @@ pub const InitConfig = struct {
     /// after init, for devices that stop streaming without a heartbeat.
     keepalive: ?[]const u8 = null,
     keepalive_interval_ms: ?i64 = null,
+    /// One byte of the keepalive command overwritten with a rolling counter:
+    /// starts at min, +1 per send (burst included), wraps max -> min.
+    keepalive_counter: ?KeepaliveCounter = null,
+    /// Extra sends right after init, before the regular interval begins.
+    keepalive_burst: ?KeepaliveBurst = null,
 };
 
-pub const MIN_KEEPALIVE_INTERVAL_MS: i64 = 1000;
+pub const KeepaliveCounter = struct {
+    offset: i64,
+    min: i64 = 0,
+    max: i64 = 255,
+};
+
+pub const KeepaliveBurst = struct {
+    count: i64,
+    interval_ms: i64,
+};
+
+pub const MIN_KEEPALIVE_INTERVAL_MS: i64 = 100;
 pub const MAX_KEEPALIVE_INTERVAL_MS: i64 = 600000;
+pub const MAX_KEEPALIVE_BURST_COUNT: i64 = 16;
+pub const MIN_KEEPALIVE_BURST_INTERVAL_MS: i64 = 10;
+pub const MAX_KEEPALIVE_BURST_INTERVAL_MS: i64 = 1000;
 /// Capacity of the runtime keepalive buffer.
 pub const MAX_KEEPALIVE_REPORT_SIZE: i64 = 64;
 
@@ -581,12 +600,24 @@ pub fn validate(cfg: *const DeviceConfig) !void {
     if (cfg.device.init) |init_cfg| {
         if ((init_cfg.keepalive == null) != (init_cfg.keepalive_interval_ms == null))
             return error.InvalidConfig;
+        if (init_cfg.keepalive == null and
+            (init_cfg.keepalive_counter != null or init_cfg.keepalive_burst != null))
+            return error.InvalidConfig;
         if (init_cfg.keepalive) |keepalive| {
             const len = try initCommandByteLen(keepalive);
             if (len == 0 or len > MAX_INIT_COMMAND_SIZE) return error.InvalidConfig;
             const ms = init_cfg.keepalive_interval_ms.?;
             if (ms < MIN_KEEPALIVE_INTERVAL_MS or ms > MAX_KEEPALIVE_INTERVAL_MS)
                 return error.InvalidConfig;
+            if (init_cfg.keepalive_counter) |c| {
+                if (c.offset < 0 or c.offset >= len) return error.InvalidConfig;
+                if (c.min < 0 or c.min > c.max or c.max > 255) return error.InvalidConfig;
+            }
+            if (init_cfg.keepalive_burst) |b| {
+                if (b.count < 1 or b.count > MAX_KEEPALIVE_BURST_COUNT) return error.InvalidConfig;
+                if (b.interval_ms < MIN_KEEPALIVE_BURST_INTERVAL_MS or b.interval_ms > MAX_KEEPALIVE_BURST_INTERVAL_MS)
+                    return error.InvalidConfig;
+            }
             if (init_cfg.report_size) |rs| {
                 if (rs > MAX_KEEPALIVE_REPORT_SIZE) {
                     std.log.warn(
@@ -3537,8 +3568,19 @@ test "device: init keepalive validation" {
     const bad = [_][]const u8{
         "keepalive = \"0102\"\n",
         "keepalive_interval_ms = 5000\n",
-        "keepalive = \"0102\"\nkeepalive_interval_ms = 999\n",
+        "keepalive = \"0102\"\nkeepalive_interval_ms = 99\n",
         "keepalive = \"0102\"\nkeepalive_interval_ms = 600001\n",
+        "keepalive_counter = { offset = 0 }\n",
+        "keepalive_burst = { count = 2, interval_ms = 50 }\n",
+        "keepalive = \"0102\"\nkeepalive_interval_ms = 450\nkeepalive_counter = { offset = 2 }\n",
+        "keepalive = \"0102\"\nkeepalive_interval_ms = 450\nkeepalive_counter = { offset = -1 }\n",
+        "keepalive = \"0102\"\nkeepalive_interval_ms = 450\nkeepalive_counter = { offset = 0, min = 5, max = 4 }\n",
+        "keepalive = \"0102\"\nkeepalive_interval_ms = 450\nkeepalive_counter = { offset = 0, min = -1, max = 4 }\n",
+        "keepalive = \"0102\"\nkeepalive_interval_ms = 450\nkeepalive_counter = { offset = 0, min = 0, max = 256 }\n",
+        "keepalive = \"0102\"\nkeepalive_interval_ms = 450\nkeepalive_burst = { count = 0, interval_ms = 50 }\n",
+        "keepalive = \"0102\"\nkeepalive_interval_ms = 450\nkeepalive_burst = { count = 17, interval_ms = 50 }\n",
+        "keepalive = \"0102\"\nkeepalive_interval_ms = 450\nkeepalive_burst = { count = 3, interval_ms = 9 }\n",
+        "keepalive = \"0102\"\nkeepalive_interval_ms = 450\nkeepalive_burst = { count = 3, interval_ms = 1001 }\n",
     };
     for (bad) |extra| {
         const src = try std.fmt.allocPrint(allocator, "{s}{s}{s}", .{ head, extra, tail });
@@ -3550,6 +3592,14 @@ test "device: init keepalive validation" {
     const r = try parseString(allocator, ok);
     defer r.deinit();
     try std.testing.expectEqual(@as(?i64, 30000), r.value.device.init.?.keepalive_interval_ms);
+
+    const full = try std.fmt.allocPrint(allocator, "{s}keepalive = \"0f000002f200\"\nkeepalive_interval_ms = 450\nkeepalive_counter = {{ offset = 2, min = 1, max = 255 }}\nkeepalive_burst = {{ count = 3, interval_ms = 50 }}\n{s}", .{ head, tail });
+    defer allocator.free(full);
+    const rf = try parseString(allocator, full);
+    defer rf.deinit();
+    const ic = rf.value.device.init.?;
+    try std.testing.expectEqual(@as(i64, 2), ic.keepalive_counter.?.offset);
+    try std.testing.expectEqual(@as(i64, 3), ic.keepalive_burst.?.count);
 }
 
 test "device: init keepalive needs one runnable target" {

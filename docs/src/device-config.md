@@ -85,7 +85,9 @@ Optional initialization sequence sent after device open.
 | `require_response` | bool | no | When `true`, `commands` or `enable` and at least one ACK criterion are required; failure to receive a response matching every configured criterion fails init/re-init instead of continuing. Use for devices whose input reports are valid only after an acknowledged mode switch. |
 | `feature_report` | integer[] | no | HID feature report sent via `HIDIOCSFEATURE` immediately after `commands`. Encoded as a list of byte values (0–255); `byte[0]` is the report ID. |
 | `keepalive` | hex string | no | Command re-sent on the init interface every `keepalive_interval_ms` after init, padded to `report_size` like other init commands. For devices that stop streaming without a heartbeat. Requires `keepalive_interval_ms`. A write failure is logged once and does not stop the device. Without `init.interface`, exactly one vendor interface with both endpoints must exist; `report_size` must be at most 64. |
-| `keepalive_interval_ms` | integer | no | Keepalive period, 1000–600000. Requires `keepalive`. |
+| `keepalive_interval_ms` | integer | no | Keepalive period, 100–600000. Requires `keepalive`. |
+| `keepalive_counter` | table `{ offset, min, max }` | no | Overwrites byte `offset` of every keepalive packet with a rolling counter: starts at `min` on the first send, increments per send, wraps `max` to `min`. `offset` must be inside the command; `0 <= min <= max <= 255` (defaults 0 and 255). Requires `keepalive`. |
+| `keepalive_burst` | table `{ count, interval_ms }` | no | Sends `count` (1–16) keepalives `interval_ms` (10–1000) apart immediately after init, then continues at `keepalive_interval_ms`. Burst sends advance the counter. Requires `keepalive`. |
 
 ## `[[report]]`
 

@@ -1394,17 +1394,46 @@ pub const EventLoop = struct {
         posix.close(self.keepalive_fd);
     }
 
-    /// Re-send `bytes` (zero-padded to `report_size`) on `devices[dev_idx]`
-    /// every `interval_ms`, starting one interval from now.
+    /// Re-send `bytes` (zero-padded to `report_size`) on `devices[dev_idx]`.
+    /// With a burst, the first `count` sends are `burst.interval_ms` apart
+    /// starting immediately; every later send is `interval_ms` apart.
     pub fn armKeepalive(self: *EventLoop, dev_idx: usize, bytes: []const u8, report_size: usize, interval_ms: u32) void {
-        var ka = Keepalive{ .dev_idx = dev_idx };
+        self.armKeepaliveEx(dev_idx, bytes, report_size, interval_ms, null, null);
+    }
+
+    pub fn armKeepaliveEx(
+        self: *EventLoop,
+        dev_idx: usize,
+        bytes: []const u8,
+        report_size: usize,
+        interval_ms: u32,
+        counter: ?device_cfg.KeepaliveCounter,
+        burst: ?device_cfg.KeepaliveBurst,
+    ) void {
+        var ka = Keepalive{ .dev_idx = dev_idx, .interval_ms = interval_ms };
         const n = @min(bytes.len, ka.buf.len);
         @memcpy(ka.buf[0..n], bytes[0..n]);
         ka.len = @min(@max(n, report_size), ka.buf.len);
+        if (counter) |c| {
+            ka.counter_offset = @intCast(c.offset);
+            ka.counter_min = @intCast(c.min);
+            ka.counter_max = @intCast(c.max);
+            ka.next = ka.counter_min;
+        }
+        var first_ms: u32 = interval_ms;
+        if (burst) |b| {
+            ka.burst_left = @intCast(b.count);
+            ka.burst_interval_ms = @intCast(b.interval_ms);
+            first_ms = 1;
+        }
         self.keepalive = ka;
-        const ns: i64 = @as(i64, interval_ms) * std.time.ns_per_ms;
+        self.armKeepaliveTimer(first_ms);
+    }
+
+    fn armKeepaliveTimer(self: *EventLoop, ms: u32) void {
+        const ns: i64 = @as(i64, ms) * std.time.ns_per_ms;
         const spec = linux.itimerspec{
-            .it_interval = .{ .sec = @divTrunc(ns, std.time.ns_per_s), .nsec = @rem(ns, std.time.ns_per_s) },
+            .it_interval = .{ .sec = 0, .nsec = 0 },
             .it_value = .{ .sec = @divTrunc(ns, std.time.ns_per_s), .nsec = @rem(ns, std.time.ns_per_s) },
         };
         _ = linux.timerfd_settime(self.keepalive_fd, .{}, &spec, null);
@@ -1420,12 +1449,7 @@ pub const EventLoop = struct {
         _ = posix.read(self.keepalive_fd, &expiry) catch {};
         const ka = &(self.keepalive orelse return);
         if (ka.dev_idx >= devices.len) return;
-        devices[ka.dev_idx].write(ka.buf[0..ka.len]) catch |err| {
-            if (!ka.write_failed) std.log.warn("init keepalive write failed: {}", .{err});
-            ka.write_failed = true;
-            return;
-        };
-        ka.write_failed = false;
+        self.armKeepaliveTimer(ka.step(devices[ka.dev_idx]));
     }
 };
 
@@ -1434,6 +1458,34 @@ const Keepalive = struct {
     buf: [64]u8 = .{0} ** 64,
     len: usize = 0,
     write_failed: bool = false,
+    interval_ms: u32,
+    counter_offset: ?usize = null,
+    counter_min: u8 = 0,
+    counter_max: u8 = 255,
+    next: u8 = 0,
+    burst_left: u32 = 0,
+    burst_interval_ms: u32 = 0,
+
+    /// Send one packet and return the delay in ms until the next one.
+    fn step(self: *Keepalive, dev: DeviceIO) u32 {
+        if (self.counter_offset) |off| {
+            self.buf[off] = self.next;
+            self.next = if (self.next >= self.counter_max) self.counter_min else self.next + 1;
+        }
+        dev.write(self.buf[0..self.len]) catch |err| {
+            if (!self.write_failed) std.log.warn("init keepalive write failed: {}", .{err});
+            self.write_failed = true;
+            return self.advance();
+        };
+        self.write_failed = false;
+        return self.advance();
+    }
+
+    fn advance(self: *Keepalive) u32 {
+        if (self.burst_left == 0) return self.interval_ms;
+        self.burst_left -= 1;
+        return if (self.burst_left == 0) self.interval_ms else self.burst_interval_ms;
+    }
 };
 
 // --- tests ---
@@ -2364,6 +2416,30 @@ test "event_loop: stuck rumble deadline arms the rumble timerfd on an idle devic
     loop.armRumbleTimer(null);
     var idle = [1]posix.pollfd{.{ .fd = loop.rumble_stop_fd, .events = posix.POLL.IN, .revents = 0 }};
     try testing.expectEqual(@as(usize, 0), try posix.poll(&idle, 50));
+}
+
+test "event_loop: keepalive counter wraps max to min and burst precedes interval" {
+    var loop = try EventLoop.initManaged();
+    defer loop.deinit();
+    var mock = try MockDeviceIO.init(testing.allocator, &.{});
+    defer mock.deinit();
+    const dev = mock.deviceIO();
+
+    loop.armKeepaliveEx(0, &.{ 0x0f, 0x00, 0x00, 0x02, 0xf2, 0x00 }, 8, 450, .{ .offset = 2, .min = 1, .max = 255 }, .{ .count = 3, .interval_ms = 50 });
+    const ka = &loop.keepalive.?;
+    var delays: [259]u32 = undefined;
+    for (&delays) |*d| d.* = ka.step(dev);
+
+    // 3 burst sends: the first two wait the burst interval, the third starts the regular one.
+    try testing.expectEqualSlices(u32, &.{ 50, 50, 450, 450 }, delays[0..4]);
+    try testing.expectEqual(@as(usize, 259 * 8), mock.write_log.items.len);
+    const log = mock.write_log.items;
+    try testing.expectEqualSlices(u8, &.{ 0x0f, 0x00, 1, 0x02, 0xf2, 0x00, 0, 0 }, log[0..8]);
+    try testing.expectEqual(@as(u8, 2), log[8 + 2]);
+    // send #255 carries 255; send #256 wraps to 1
+    try testing.expectEqual(@as(u8, 255), log[254 * 8 + 2]);
+    try testing.expectEqual(@as(u8, 1), log[255 * 8 + 2]);
+    try testing.expectEqual(@as(u8, 2), log[256 * 8 + 2]);
 }
 
 test "event_loop: keepalive timer writes padded command and survives output quiesce" {
