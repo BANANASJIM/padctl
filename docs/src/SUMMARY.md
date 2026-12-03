@@ -11,6 +11,7 @@
 - [Mapping Config Reference](mapping-config.md)
 - [Device Reference](devices/README.md)
   - [8BitDo Ultimate](devices/8bitdo-8bitdo-ultimate-controller.md)
+  - [Flydigi Vader 3 Pro](devices/flydigi-flydigi-vader-3-pro-dinput-2-4g.md)
   - [Flydigi Vader 4 Pro](devices/flydigi-flydigi-vader-4-pro.md)
   - [Flydigi Vader 5 Pro](devices/flydigi-flydigi-vader-5-pro.md)
   - [HORI Horipad Steam](devices/hori-hori-horipad-steam.md)
