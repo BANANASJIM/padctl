@@ -190,6 +190,15 @@ dpad = { offset = 9, type = "u8" }
 When the hat occupies part of a byte, declare it with `bits` instead — a hat in
 the high nibble of byte 9 is `dpad = { bits = [9, 4, 4] }`.
 
+Some firmware numbers its hat from 1 (0 neutral, 1 up, 2 up + right, ... 8 up + left).
+A `scale` transform runs before the hat is decoded and computes `v * (b - a) / full_scale + a`,
+so `scale(-1, 254)` on a `u8` field (or `scale(-1, 14)` on a 4-bit `bits` field) subtracts exactly 1:
+neutral becomes negative, which decodes as neutral, and 1..8 become 0..7.
+
+```toml
+dpad = { bits = [5, 0, 4], transform = "scale(-1, 14)" }
+```
+
 > **Exclusive with DPad\* buttons:** a device declares its d-pad *either* as a
 > `dpad` hat field *or* as `DPadUp` / `DPadDown` / `DPadLeft` / `DPadRight`
 > entries in a `[report.button_group]` map — never both. A config that does both
