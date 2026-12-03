@@ -9,6 +9,7 @@ pid = 0x6012
 id = 0
 class = "hid"
 
+# Firmware v1.02 sends 12-byte reports (per SDL); those are not covered here.
 [[report]]
 name = "input"
 interface = 0
