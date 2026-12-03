@@ -61,7 +61,7 @@ Contributions for any controller are welcome. Most devices need only one TOML fi
 | Flydigi Vader 5 Pro, new firmware (IF2) | Keepalive added in v0.1.31 | Confirm input lasts past 60 s and no phantom RT ([#526](https://github.com/BANANASJIM/padctl/issues/526)) |
 | Flydigi Vader 3 DInput (04b4:2412) | Config added, model ID from SDL, untested | Confirm auto-selection and paddles ([#528](https://github.com/BANANASJIM/padctl/issues/528)) |
 | Flydigi Vader 3 Pro | Likely TOML only (probe model ID) | Probe reply and raw reports ([#482](https://github.com/BANANASJIM/padctl/issues/482)) |
-| Flydigi Apex 5 | Likely TOML only (enhanced-mode init) | Init capture from the vendor tool and raw reports. [Evidence](https://github.com/ValveSoftware/steam-for-linux/issues/12534) |
+| Flydigi Apex 5 (37d7:2501) | Experimental config added from SDL, untested | Needs "allow third-party" enabled in Flydigi Space Station (if acquire is refused, input stays dead with xpad blocked). Confirm the acquire init, input offsets, paddles and rumble. [Evidence](https://github.com/ValveSoftware/steam-for-linux/issues/12534) |
 | Flydigi Direwolf 4 (37d7:2414) | Likely TOML only | Raw reports with M1/M2 |
 | GameSir G7 Pro (wired) | Draft config | Hardware test ([#519](https://github.com/BANANASJIM/padctl/issues/519), [#523](https://github.com/BANANASJIM/padctl/issues/523)) |
 | GameSir Cyclone 2 | Likely TOML only | Raw reports incl. back buttons and gyro. [Evidence](https://github.com/libsdl-org/SDL/issues/15596) |
