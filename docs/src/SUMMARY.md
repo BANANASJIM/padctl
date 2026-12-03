@@ -14,6 +14,7 @@
   - [Flydigi Vader 3 Pro](devices/flydigi-flydigi-vader-3-pro-dinput-2-4g.md)
   - [Flydigi Vader 4 Pro](devices/flydigi-flydigi-vader-4-pro.md)
   - [Flydigi Vader 5 Pro](devices/flydigi-flydigi-vader-5-pro.md)
+  - [GameSir G7 Pro 8K (native mode)](devices/gamesir-gamesir-g7-pro-8k-native-mode.md)
   - [GameSir Tarantula Pro 8K (PC mode)](devices/gamesir-gamesir-tarantula-pro-8k-pc-mode.md)
   - [HORI Horipad Steam](devices/hori-hori-horipad-steam.md)
   - [Lenovo Legion Go](devices/lenovo-lenovo-legion-go.md)
