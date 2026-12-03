@@ -1,0 +1,109 @@
+# Flydigi Vader 3 Pro — 2.4G dongle / wired USB, DInput mode. Experimental:
+# written from SDL's driver, untested on hardware.
+#
+# Shares the dongle identity 04b4:2412 and the V1 vendor stream on interface 2
+# with the other V1 pads; the model ID picks this config (SDL_hidapi_flydigi.c:
+# IDs 80 and 81 = Flydigi Vader 3 Pro).
+#
+# Byte layout from SDL HandleStatePacketV1 (has_cz is set for this model):
+#   offset 7:  bit0 = C, bit1 = Z, bits 2-5 = M1-M4
+#   offset 8:  bit0 = '+' (gyro-mouse toggle, mapped as O), bit3 = Home
+#   offset 9:  low nibble = dpad bitmask, bit4=A bit5=B bit6=Select bit7=X
+#   offset 10: bit0=Y bit1=Start bit2=LB bit3=RB bit6=LS bit7=RS
+#   offset 17/19/21/22: LX/LY/RX/RY (u8, center 0x7f); 23/24: analog LT/RT
+# IMU bytes (accel 11-16, gyro 18/20/26-30) are only populated in gyro-mouse
+# mode, so they are not mapped.
+
+[device]
+name = "Flydigi Vader 3 Pro (DInput/2.4G)"
+vid = 0x04b4
+pid = 0x2412
+
+[[device.interface]]
+id = 2
+class = "hid"
+
+[device.probe]
+interface = 2
+command = "05 ec 00 00 00 00 00 00 00 00 00 00"
+reply = { offset = 15, expect = [0xec] }
+reply_size = 32
+# Input reports (04 fe ...) are also 32 bytes and byte 15 is accelerometer
+# data, so it can read 0xec; never take one for the reply.
+reply_exclude = { offset = 1, expect = [0xfe] }
+id_offset = 3
+ids = [80, 81, 88]  # 88: listed by openflydigi, not SDL
+
+[[report]]
+name = "extended"
+interface = 2
+size = 32
+
+[report.match]
+offset = 0
+expect = [0x04, 0xfe]
+
+[report.fields]
+left_x  = { offset = 17, type = "u8", transform = "scale(-32768, 32767)" }
+left_y  = { offset = 19, type = "u8", transform = "scale(-32768, 32767)" }
+right_x = { offset = 21, type = "u8", transform = "scale(-32768, 32767)" }
+right_y = { offset = 22, type = "u8", transform = "scale(-32768, 32767)" }
+lt      = { offset = 23, type = "u8" }
+rt      = { offset = 24, type = "u8" }
+
+# Bit indices are LSB-first within the 4-byte group at offset 7.
+[report.button_group]
+source = { offset = 7, size = 4 }
+map = { C = 0, Z = 1, M1 = 2, M2 = 3, M3 = 4, M4 = 5, O = 8, Home = 11, DPadUp = 16, DPadRight = 17, DPadDown = 18, DPadLeft = 19, A = 20, B = 21, Select = 22, X = 23, Y = 24, Start = 25, LB = 26, RB = 27, LS = 30, RS = 31 }
+
+# --- Commands ---
+# V1 haptics: report 0x05, command 0x0F, one strength byte per motor.
+[commands.rumble]
+interface = 2
+template = "05 0f {strong:u8} {weak:u8} 00 00 00 00 00 00 00 00"
+
+# --- Output device ---
+# Masquerade as Xbox Elite Series 2 so Steam and most games pick up Xbox
+# mappings without configuration (same approach as vader5.toml).
+[output]
+default_profile = "xbox-elite2"
+name = "Xbox Elite Series 2"
+vid = 0x045e
+pid = 0x0b00
+
+[output.axes]
+left_x  = { code = "ABS_X",  min = -32768, max = 32767, fuzz = 16, flat = 128 }
+left_y  = { code = "ABS_Y",  min = -32768, max = 32767, fuzz = 16, flat = 128 }
+right_x = { code = "ABS_RX", min = -32768, max = 32767, fuzz = 16, flat = 128 }
+right_y = { code = "ABS_RY", min = -32768, max = 32767, fuzz = 16, flat = 128 }
+lt      = { code = "ABS_Z",  min = 0, max = 255 }
+rt      = { code = "ABS_RZ", min = 0, max = 255 }
+
+[output.buttons]
+A      = "BTN_SOUTH"
+B      = "BTN_EAST"
+X      = "BTN_NORTH"
+Y      = "BTN_WEST"
+LB     = "BTN_TL"
+RB     = "BTN_TR"
+Select = "BTN_SELECT"
+Start  = "BTN_START"
+Home   = "BTN_MODE"
+LS     = "BTN_THUMBL"
+RS     = "BTN_THUMBR"
+M1     = "BTN_TRIGGER_HAPPY5"
+# Elite 2 paddles P1-P4 are BTN_TRIGGER_HAPPY5-8 (Linux xpad); M2/M3 swapped
+# so M2 lands at P3 and M3 at P2, matching vader5.toml.
+M2     = "BTN_TRIGGER_HAPPY7"
+M3     = "BTN_TRIGGER_HAPPY6"
+M4     = "BTN_TRIGGER_HAPPY8"
+# Same slots vader5.toml gives these buttons in the xbox-elite2 profile.
+C      = "BTN_TRIGGER_HAPPY9"
+Z      = "BTN_TRIGGER_HAPPY10"
+O      = "BTN_TRIGGER_HAPPY13"
+
+[output.dpad]
+type = "hat"
+
+[output.force_feedback]
+type = "rumble"
