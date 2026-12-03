@@ -63,7 +63,7 @@ Contributions for any controller are welcome. Most devices need only one TOML fi
 | Flydigi Vader 3 Pro (04b4:2412) | Experimental config from SDL (model IDs 80, 81, 88), untested on hardware | Reports welcome: confirm auto-selection, buttons and paddles [#482](https://github.com/BANANASJIM/padctl/issues/482) |
 | Flydigi Apex 5 (37d7:2501) | Experimental config added from SDL, untested | Needs "allow third-party" enabled in Flydigi Space Station (if acquire is refused, input stays dead with xpad blocked). Confirm the acquire init, input offsets, paddles and rumble. [Evidence](https://github.com/ValveSoftware/steam-for-linux/issues/12534) |
 | Flydigi Direwolf 4 (37d7:2414) | Likely TOML only | Raw reports with M1/M2 |
-| GameSir G7 Pro (wired) | Draft config | Hardware test ([#519](https://github.com/BANANASJIM/padctl/issues/519), [#523](https://github.com/BANANASJIM/padctl/issues/523)) |
+| GameSir G7 Pro Amazon (wired, 3537:10ba) | Config added, hardware-untested; needs libusb and `--config devices/gamesir/g7-pro-amazon-wired.toml` | Hardware test: heartbeat, stick direction, buttons incl. `m` ([#519](https://github.com/BANANASJIM/padctl/issues/519), [#523](https://github.com/BANANASJIM/padctl/issues/523)) |
 | GameSir Cyclone 2 | Likely TOML only | Raw reports incl. back buttons and gyro. [Evidence](https://github.com/libsdl-org/SDL/issues/15596) |
 | GameSir Tarantula Pro 8K (3537:103d) | Likely TOML only | Raw reports. [Evidence](https://github.com/broroeror/gamesir-linux-tools) |
 | 8BitDo Ultimate 2 Wireless, Ultimate 2C, Ultimate 3 | Configs added from SDL's driver, untested | Confirm buttons, paddles and report IDs; gyro is parsed but not output yet. [Evidence](https://github.com/ValveSoftware/steam-devices/issues/64) |

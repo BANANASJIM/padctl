@@ -14,6 +14,7 @@
   - [Flydigi Vader 3 Pro](devices/flydigi-flydigi-vader-3-pro-dinput-2-4g.md)
   - [Flydigi Vader 4 Pro](devices/flydigi-flydigi-vader-4-pro.md)
   - [Flydigi Vader 5 Pro](devices/flydigi-flydigi-vader-5-pro.md)
+  - [GameSir G7 Pro Amazon (wired)](devices/gamesir-gamesir-g7-pro-amazon-wired.md)
   - [HORI Horipad Steam](devices/hori-hori-horipad-steam.md)
   - [Lenovo Legion Go](devices/lenovo-lenovo-legion-go.md)
   - [Lenovo Legion Go S](devices/lenovo-lenovo-legion-go-s.md)
