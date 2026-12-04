@@ -1,0 +1,78 @@
+# Experimental, untested on hardware. SDL hardcodes these PIDs (wired and dongle): touchpad only (no sensors, no vibration), alternate report.
+# Report layout follows SDL's HIDAPI PS5 "alternate" state packet (SDL_hidapi_ps5.c, PS5StatePacketAlt_t):
+# 16-bit sensor timestamp and battery byte at report offset 30; no connect-state byte.
+[device]
+name = "Razer Raiju V3 Pro (PS5 mode)"
+vid = 0x1532
+pid = 0x1024
+
+[[device.variant]]
+pid = 0x1026
+name = "Razer Raiju V3 Pro (PS5 mode, dongle)"
+
+[[device.interface]]
+id = 3
+class = "hid"   # IF0-IF2 are audio
+
+[[report]]
+name = "usb"
+interface = 3
+size = 64
+
+[report.match]
+offset = 0
+expect = [0x01]
+
+[report.fields]
+left_x  = { offset = 1, type = "u8", transform = "scale(-32768, 32767)" }
+left_y  = { offset = 2, type = "u8", transform = "scale(-32768, 32767), negate" }
+right_x = { offset = 3, type = "u8", transform = "scale(-32768, 32767)" }
+right_y = { offset = 4, type = "u8", transform = "scale(-32768, 32767), negate" }
+dpad    = { bits = [8, 0, 4] }
+lt      = { offset = 5, type = "u8" }
+rt      = { offset = 6, type = "u8" }
+touch0_contact = { offset = 32, type = "u8" }
+touch1_contact = { offset = 36, type = "u8" }
+battery_level  = { bits = [30, 0, 4] }
+
+# Bytes 8-10 as in the DualSense; byte 10 bits 4-7 are the Fn and paddle buttons SDL reads on every PS5 device.
+[report.button_group]
+source = { offset = 8, size = 3 }
+map = { X = 4, A = 5, B = 6, Y = 7, LB = 8, RB = 9, LT = 10, RT = 11, Select = 12, Start = 13, LS = 14, RS = 15, Home = 16, TouchPad = 17, Mic = 18, M1 = 20, M2 = 21, Paddle1 = 22, Paddle2 = 23 }
+
+[output]
+name = "Sony DualSense"
+vid = 0x054c
+pid = 0x0ce6
+
+[output.axes]
+left_x  = { code = "ABS_X",  min = -32768, max = 32767, fuzz = 16, flat = 128 }
+left_y  = { code = "ABS_Y",  min = -32768, max = 32767, fuzz = 16, flat = 128 }
+right_x = { code = "ABS_RX", min = -32768, max = 32767, fuzz = 16, flat = 128 }
+right_y = { code = "ABS_RY", min = -32768, max = 32767, fuzz = 16, flat = 128 }
+lt      = { code = "ABS_Z",  min = 0, max = 255 }
+rt      = { code = "ABS_RZ", min = 0, max = 255 }
+
+[output.buttons]
+A        = "BTN_SOUTH"
+B        = "BTN_EAST"
+X        = "BTN_WEST"
+Y        = "BTN_NORTH"
+LB       = "BTN_TL"
+RB       = "BTN_TR"
+LT       = "BTN_TL2"   # arcade-stick class: digital L2/R2 with a zero analog byte
+RT       = "BTN_TR2"
+Select   = "BTN_SELECT"
+Start    = "BTN_START"
+Home     = "BTN_MODE"
+LS       = "BTN_THUMBL"
+RS       = "BTN_THUMBR"
+TouchPad = "BTN_TOUCH"
+Mic      = "BTN_MISC"
+M1       = "BTN_TRIGGER_HAPPY1"
+M2       = "BTN_TRIGGER_HAPPY2"
+Paddle1  = "BTN_TRIGGER_HAPPY3"
+Paddle2  = "BTN_TRIGGER_HAPPY4"
+
+[output.dpad]
+type = "hat"
