@@ -121,10 +121,12 @@ pub const FieldConfig = struct {
     transform: ?[]const u8 = null,
 };
 
-pub const ButtonGroupSource = struct {
+pub const ByteRange = struct {
     offset: i64,
     size: i64,
 };
+
+pub const ButtonGroupSource = ByteRange;
 
 pub const ButtonGroupConfig = struct {
     source: ButtonGroupSource,
@@ -153,6 +155,9 @@ pub const ReportConfig = struct {
     fields: ?toml.HashMap(FieldConfig) = null,
     button_group: ?ButtonGroupConfig = null,
     checksum: ?ChecksumConfig = null,
+    /// Counter bytes that change on every fresh report; a report whose bytes
+    /// repeat is stale (a dongle replaying its last frame) and is dropped.
+    sequence: ?ByteRange = null,
 
     /// The TOML mapper turns a table into a struct or an array into a slice,
     /// never both. Wrap a single `match` table into a one-element array, then
@@ -189,6 +194,7 @@ const ReportPlain = struct {
     fields: ?toml.HashMap(FieldConfig) = null,
     button_group: ?ButtonGroupConfig = null,
     checksum: ?ChecksumConfig = null,
+    sequence: ?ByteRange = null,
 };
 
 pub const CommandChecksumConfig = struct {
@@ -833,6 +839,11 @@ pub fn validate(cfg: *const DeviceConfig) !void {
             }
         }
 
+        if (report.sequence) |sq| {
+            if (sq.size < 1 or sq.size > 8) return error.InvalidConfig;
+            if (sq.offset < 0 or sq.offset + sq.size > report.size) return error.OffsetOutOfBounds;
+        }
+
         if (report.checksum) |cs| {
             if (cs.range.len != 2) return error.InvalidConfig;
             if (cs.range[0] < 0 or cs.range[1] > report.size) return error.InvalidConfig;
@@ -1131,6 +1142,7 @@ fn lintAllowlistFor(header: []const u8) ?[]const []const u8 {
     if (std.mem.eql(u8, header, "report.button_group")) return sf(ButtonGroupConfig);
     if (std.mem.eql(u8, header, "report.fields")) return null; // free-form
     if (std.mem.eql(u8, header, "report.checksum")) return sf(ChecksumConfig);
+    if (std.mem.eql(u8, header, "report.sequence")) return sf(ByteRange);
 
     if (std.mem.eql(u8, header, "output")) return sf(OutputConfig);
     if (std.mem.eql(u8, header, "output.dpad")) return sf(DpadOutputConfig);
@@ -4293,6 +4305,56 @@ test "device: lintUnknownFields flags a typo'd [[report]] key" {
     try std.testing.expectEqual(@as(usize, 1), findings.items.len);
     try std.testing.expectEqualStrings("siz", findings.items[0].unknown_key);
     try std.testing.expectEqualStrings("report", findings.items[0].table);
+}
+
+fn sequenceToml(comptime seq: []const u8) []const u8 {
+    return 
+    \\[device]
+    \\name = "Seq"
+    \\vid = 1
+    \\pid = 2
+    \\[[device.interface]]
+    \\id = 0
+    \\class = "hid"
+    \\[[report]]
+    \\name = "r"
+    \\interface = 0
+    \\size = 16
+    \\
+++ seq;
+}
+
+test "device: report sequence parses and validates" {
+    const allocator = std.testing.allocator;
+    const parsed = try parseString(allocator, sequenceToml("sequence = { offset = 12, size = 4 }\n"));
+    defer parsed.deinit();
+    const sq = parsed.value.report[0].sequence.?;
+    try std.testing.expectEqual(@as(i64, 12), sq.offset);
+    try std.testing.expectEqual(@as(i64, 4), sq.size);
+
+    const one = try parseString(allocator, sequenceToml("sequence = { offset = 15, size = 1 }\n"));
+    defer one.deinit();
+}
+
+test "device: report sequence rejects bad size and range" {
+    const allocator = std.testing.allocator;
+    try std.testing.expectError(error.InvalidConfig, parseString(allocator, sequenceToml("sequence = { offset = 0, size = 0 }\n")));
+    try std.testing.expectError(error.InvalidConfig, parseString(allocator, sequenceToml("sequence = { offset = 0, size = 9 }\n")));
+    try std.testing.expectError(error.OffsetOutOfBounds, parseString(allocator, sequenceToml("sequence = { offset = 13, size = 4 }\n")));
+    try std.testing.expectError(error.OffsetOutOfBounds, parseString(allocator, sequenceToml("sequence = { offset = -1, size = 2 }\n")));
+}
+
+test "device: lint accepts report sequence and flags a typo in its table form" {
+    const allocator = std.testing.allocator;
+    var ok = try lintUnknownFields(allocator, sequenceToml("sequence = { offset = 12, size = 4 }\n"));
+    defer ok.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 0), ok.items.len);
+
+    var typo = try lintUnknownFields(allocator, sequenceToml("[report.sequence]\noffset = 12\nsiz = 4\n"));
+    defer typo.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 1), typo.items.len);
+    try std.testing.expectEqualStrings("siz", typo.items[0].unknown_key);
+    try std.testing.expectEqualStrings("report.sequence", typo.items[0].table);
 }
 
 test "device: lintUnknownFields leaves a clean config unflagged" {

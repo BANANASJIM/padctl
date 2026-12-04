@@ -18,6 +18,8 @@ class = "hid"   # IF0-IF2 are audio
 name = "usb"
 interface = 3
 size = 64
+# SDL drops a packet whose rgucPacketSequence repeats (struct offset 11 + report ID); see docs, `sequence`.
+sequence = { offset = 12, size = 4 }
 
 [report.match]
 offset = 0
