@@ -56,6 +56,9 @@ the motion sensor, so gyro mouse and gyro joystick work. Details per device:
 
 Contributions for any controller are welcome. Most devices need only one TOML file, no code.
 
+<details>
+<summary><b>Flydigi — 5 devices</b></summary>
+
 | Device | Status | What helps |
 |--------|--------|------------|
 | Flydigi Vader 5 Pro, new firmware (IF2) | Keepalive added in v0.1.31 | Confirm input lasts past 60 s and no phantom RT ([#526](https://github.com/BANANASJIM/padctl/issues/526)) |
@@ -63,18 +66,63 @@ Contributions for any controller are welcome. Most devices need only one TOML fi
 | Flydigi Vader 3 Pro (04b4:2412) | Experimental config from SDL (model IDs 80, 81, 88), untested on hardware | Reports welcome: confirm auto-selection, buttons and paddles [#482](https://github.com/BANANASJIM/padctl/issues/482) |
 | Flydigi Apex 5 (37d7:2501) | Experimental config added from SDL, untested | Needs "allow third-party" enabled in Flydigi Space Station (if acquire is refused, input stays dead with xpad blocked). Confirm the acquire init, input offsets, paddles and rumble. [Evidence](https://github.com/ValveSoftware/steam-for-linux/issues/12534) |
 | Flydigi Direwolf 4 (37d7:2414) | Likely TOML only | Raw reports with M1/M2 |
+
+</details>
+
+<details>
+<summary><b>GameSir — 5 experimental configs</b></summary>
+
+| Device | Status | What helps |
+|--------|--------|------------|
 | GameSir G7 Pro Amazon (wired, 3537:10ba) | Config added, hardware-untested; needs libusb and `--config devices/gamesir/g7-pro-amazon-wired.toml` | Hardware test: heartbeat, stick direction, buttons incl. `m` ([#519](https://github.com/BANANASJIM/padctl/issues/519), [#523](https://github.com/BANANASJIM/padctl/issues/523)) |
 | GameSir G7 Pro 8K (native mode, 3537:10b8) | Config added, experimental, untested on hardware — reports welcome; use `--config devices/gamesir/g7-pro-8k-native.toml` | Hardware test: mode switch, hat, stick direction, L4/R4/L5/R5. [Evidence](https://github.com/libsdl-org/SDL/blob/b0ccb9ef0fb3ee86aee690535ed232b81af776f0/src/joystick/hidapi/SDL_hidapi_gamesir.c) |
 | GameSir Tarantula Pro 8K (non-PC mode, 3537:103c) | Config added, experimental, untested on hardware — reports welcome; use `--config devices/gamesir/tarantula-pro-8k-non-pc.toml` | Older firmware (bcdDevice ≤ 553, i.e. 0x0229) needs an update first, per SDL. Hardware test: does the `a2 01 00` write start the `0x43` stream, hat, stick direction, L4-L8. [Evidence](https://github.com/libsdl-org/SDL/blob/b0ccb9ef0fb3ee86aee690535ed232b81af776f0/src/joystick/hidapi/SDL_hidapi_gamesir.c) |
 | GameSir Cyclone 2 (wired 3537:1053, 2.4G dongle 3537:100b, XInput mode) | Configs added, experimental, untested on hardware — reports welcome; use `--config devices/gamesir/cyclone-2-wired.toml` (covers both PIDs) | Hardware test: `lsusb -v` confirming the `0x12` stream is on interface 1, heartbeat necessity, stick direction, L4/R4/M. [Layout evidence](https://github.com/MiguelSanzBr/gamesir-cyclone2-linux/blob/24da19371d931d4b74ee6144524e7b442b63c12a/docs/PROTOCOL.md) |
 | GameSir Tarantula Pro 8K (PC mode, 3537:103d) | Config added, experimental, untested on hardware — reports welcome; use `--config devices/gamesir/tarantula-pro-8k.toml` | Hardware test: heartbeat necessity, stick direction, C1-C4/T1-T3. [Evidence](https://github.com/broroeror/gamesir-linux-tools) |
+
+</details>
+
+<details>
+<summary><b>8BitDo — 2 entries</b></summary>
+
+| Device | Status | What helps |
+|--------|--------|------------|
 | 8BitDo Ultimate 2 Wireless, Ultimate 2C, Ultimate 3 | Configs added from SDL's driver, untested | Confirm buttons, paddles and report IDs; gyro is parsed but not output yet. [Evidence](https://github.com/ValveSoftware/steam-devices/issues/64) |
-| 8BitDo Pro 2 / Pro 3 | Existing config for 2dc8:6003 (Pro 2 per SDL) covers basic input; extended mode (paddles, gyro) needs reading a feature report, which padctl cannot do yet | Raw reports with paddles and gyro |
-| Razer Wolverine V3 Pro (PC Tournament) | Draft, needs code | Descriptors and raw reports ([#520](https://github.com/BANANASJIM/padctl/issues/520), [#522](https://github.com/BANANASJIM/padctl/issues/522)) |
+| 8BitDo Pro 2 / Pro 3 | Existing config for 2dc8:6003 (Pro 2 per SDL) covers basic input; extended mode (paddles, gyro) needs reading a feature report, which padctl cannot do yet | Raw reports with paddles and gyro: [#559](https://github.com/BANANASJIM/padctl/issues/559) |
+
+</details>
+
+<details>
+<summary><b>Sony-protocol pads (Nacon, Razer) — 2 configs</b></summary>
+
+| Device | Status | What helps |
+|--------|--------|------------|
 | Nacon Revolution 5 Pro (PS5 mode, 3285:0d19, 3285:0d18, 1532:0d18) | Config added (one file covers all three IDs) from SDL's PS5 driver, untested | Confirm buttons, rumble, touchpad and back buttons; HID interface 3 is inferred for all three IDs (not confirmed by a descriptor). [Evidence](https://github.com/ValveSoftware/steam-devices/issues/76) (0d19/0d17 report; no interface number) |
 | Razer Raiju V3 Pro (1532:1024 / 1026), Kitsune (1532:1012), Wolverine V2 Pro PS5 (1532:100b / 100c) | Configs added (one file per model; Raiju and Wolverine cover wired and dongle) from SDL's PS5 driver, untested | Confirm buttons, back buttons and touchpad; HID interface confirmed for 100c (interface 3, [evidence](https://github.com/openrazer/openrazer/issues/2555)) and 1012 (interface 0, [evidence](https://github.com/openrazer/openrazer/issues/2978)); interface 3 is inferred for 1024, 1026 and 100b |
-| Turtle Beach Rematch, Machenike | Protocol unknown | `lsusb -v`, descriptors, raw reports |
+
+</details>
+
+<details>
+<summary><b>SInput gamepads — 1 experimental config</b></summary>
+
+| Device | Status | What helps |
+|--------|--------|------------|
 | SInput gamepads (experimental): Handheld Legend ProGCC (2e8a:10df), GC Ultimate (2e8a:10dd), generic (2e8a:10c6); Bonziri FireBird (2e8a:10e0); Void Gaming PS4 FireBird (2e8a:10e5); Void Gaming Genesis (38d2:1014) | Configs added, experimental, untested on hardware — reports welcome; use `--config devices/handheld-legend/sinput.toml` (one file covers all six PIDs). IMU ranges need a feature-report read padctl cannot do, so gyro is parsed but not output | Hardware test: buttons, triggers, rumble, sticks. [Evidence](https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_sinput.c) |
+
+</details>
+
+<details>
+<summary><b>Other, needs protocol data — 2 entries</b></summary>
+
+| Device | Status | What helps |
+|--------|--------|------------|
+| Razer Wolverine V3 Pro (PC Tournament) | Draft, needs code | Descriptors and raw reports ([#520](https://github.com/BANANASJIM/padctl/issues/520), [#522](https://github.com/BANANASJIM/padctl/issues/522)) |
+| Turtle Beach Rematch, Machenike | Protocol unknown | `lsusb -v`, descriptors, raw reports |
+
+</details>
+
+| Device | Status | What helps |
+|--------|--------|------------|
 | Your controller | n/a | Open an issue with `lsusb -v`, the report descriptor and a capture |
 
 Devices that need stateful handshakes, rolling counters or encryption need a WASM plugin or code. Handhelds are better served by hhd or InputPlumber.
@@ -168,7 +216,10 @@ M3 = "mouse_side"
 M4 = "disabled"
 ```
 
-**Gyro mouse while a button is held.** Aim with the controller while you hold RB.
+<details>
+<summary><b>Gyro mouse while a button is held</b></summary>
+
+Aim with the controller while you hold RB.
 
 ```toml
 [gyro]
@@ -179,7 +230,12 @@ smoothing = 0.4
 invert_y = true
 ```
 
-**A layer.** Press Select to switch the face buttons to F1–F4; press it again to switch back.
+</details>
+
+<details>
+<summary><b>A layer</b></summary>
+
+Press Select to switch the face buttons to F1–F4; press it again to switch back.
 
 ```toml
 [[layer]]
@@ -194,7 +250,12 @@ X = "KEY_F3"
 Y = "KEY_F4"
 ```
 
-**Sticks as mouse and scroll wheel.** Use the desktop from the couch.
+</details>
+
+<details>
+<summary><b>Sticks as mouse and scroll wheel</b></summary>
+
+Use the desktop from the couch.
 
 ```toml
 [stick.left]
@@ -211,7 +272,12 @@ A = "mouse_left"
 B = "mouse_right"
 ```
 
-**Switch profiles.** Change the active mapping without restarting.
+</details>
+
+<details>
+<summary><b>Switch profiles</b></summary>
+
+Change the active mapping without restarting.
 
 ```sh
 padctl list-mappings
@@ -219,12 +285,19 @@ padctl switch fps              # remembered for your user
 padctl switch fps --persist    # also survives reboot (uses sudo)
 ```
 
-**Change what games see.** Some devices offer other output profiles. On a wired Vader 5 Pro, `dualsense-edge-native` gives Steam a DualSense Edge with gyro and back paddles.
+</details>
+
+<details>
+<summary><b>Change what games see</b></summary>
+
+Some devices offer other output profiles. On a wired Vader 5 Pro, `dualsense-edge-native` gives Steam a DualSense Edge with gyro and back paddles.
 
 ```sh
 padctl output-profile list --device "Flydigi Vader 5 Pro"
 padctl output-profile select dualsense-edge-native --device "Flydigi Vader 5 Pro"
 ```
+
+</details>
 
 More: [mapping guide](https://bananasjim.github.io/padctl/mapping-guide.html) (tap/hold, macros, gyro joystick, adaptive triggers).
 
