@@ -14,7 +14,6 @@
   - [Flydigi Vader 3 Pro](devices/flydigi-flydigi-vader-3-pro-dinput-2-4g.md)
   - [Flydigi Vader 4 Pro](devices/flydigi-flydigi-vader-4-pro.md)
   - [Flydigi Vader 5 Pro](devices/flydigi-flydigi-vader-5-pro.md)
-  - [GameSir Cyclone 2 (2.4G dongle)](devices/gamesir-gamesir-cyclone-2-2-4g-dongle.md)
   - [GameSir Cyclone 2 (wired)](devices/gamesir-gamesir-cyclone-2-wired.md)
   - [GameSir G7 Pro 8K (native mode)](devices/gamesir-gamesir-g7-pro-8k-native-mode.md)
   - [GameSir G7 Pro Amazon (wired)](devices/gamesir-gamesir-g7-pro-amazon-wired.md)

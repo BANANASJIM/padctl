@@ -2570,27 +2570,55 @@ pub const Supervisor = struct {
             var path_owned = true;
             defer if (path_owned) self.allocator.free(toml_path);
 
-            const parsed = config_device.parseFile(self.allocator, toml_path) catch |err| {
+            // Read once: every variant entry is parsed from this same buffer.
+            const content = std.fs.cwd().readFileAlloc(self.allocator, toml_path, 1024 * 1024) catch |err| {
                 std.log.warn("skipping device config {s}: {}", .{ toml_path, err });
                 self.recordReloadFailure(toml_path, err);
                 continue;
             };
-            const cfg_ptr = self.allocator.create(config_device.ParseResult) catch |err| {
-                var p = parsed;
-                p.deinit();
-                return err;
+            defer self.allocator.free(content);
+
+            const parsed = config_device.parseFileContentAs(self.allocator, content, toml_path, 0) catch |err| {
+                std.log.warn("skipping device config {s}: {}", .{ toml_path, err });
+                self.recordReloadFailure(toml_path, err);
+                continue;
             };
-            cfg_ptr.* = parsed;
-            errdefer {
-                cfg_ptr.deinit();
-                self.allocator.destroy(cfg_ptr);
-            }
-            self.applyUserOutputProfile(&cfg_ptr.value);
-            try self.config_meta.ensureUnusedCapacity(self.allocator, 1);
-            try self.configs.append(self.allocator, cfg_ptr);
-            self.config_meta.appendAssumeCapacity(.{ .path = toml_path, .is_override = is_override });
+            const variants = parsed.value.device.variant.len;
+            try self.appendConfig(parsed, toml_path, is_override);
             path_owned = false;
+
+            // One entry per variant, each owning its own arena.
+            for (1..variants + 1) |idx| {
+                const entry_parsed = config_device.parseFileContentAs(self.allocator, content, toml_path, idx) catch |err| {
+                    std.log.warn("skipping device config {s}: {}", .{ toml_path, err });
+                    self.recordReloadFailure(toml_path, err);
+                    break;
+                };
+                const path_copy = try self.allocator.dupe(u8, toml_path);
+                self.appendConfig(entry_parsed, path_copy, is_override) catch |err| {
+                    self.allocator.free(path_copy);
+                    return err;
+                };
+            }
         }
+    }
+
+    /// Takes ownership of `parsed` on success and failure; `path` only on success.
+    fn appendConfig(self: *Supervisor, parsed: config_device.ParseResult, path: []u8, is_override: bool) !void {
+        const cfg_ptr = self.allocator.create(config_device.ParseResult) catch |err| {
+            var p = parsed;
+            p.deinit();
+            return err;
+        };
+        cfg_ptr.* = parsed;
+        errdefer {
+            cfg_ptr.deinit();
+            self.allocator.destroy(cfg_ptr);
+        }
+        self.applyUserOutputProfile(&cfg_ptr.value);
+        try self.config_meta.ensureUnusedCapacity(self.allocator, 1);
+        try self.configs.append(self.allocator, cfg_ptr);
+        self.config_meta.appendAssumeCapacity(.{ .path = path, .is_override = is_override });
     }
 
     /// Null when no loaded config has this VID/PID or none fits the device.
@@ -6836,6 +6864,47 @@ test "supervisor: same-VID/PID configs are selected by USB layout across dirs" {
     const no_layout = (try sup.selectConfigFor("/dev/hidraw3", 0x37d7, 0x2401)) orelse return error.NoSelection;
     try testing.expectEqual(&sup.configs.items[0].value, no_layout);
     try testing.expect((try sup.selectConfigFor("/dev/hidraw7", 0x1234, 0x5678)) == null);
+}
+
+test "supervisor: variants select the same config file under their own identity" {
+    const allocator = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(.{ .sub_path = "pad.toml", .data = 
+        \\[device]
+        \\name = "Pad"
+        \\vid = 0x1000
+        \\pid = 0x0001
+        \\
+        \\[[device.variant]]
+        \\pid = 0x0002
+        \\name = "Pad (dongle)"
+        \\
+        \\[[device.interface]]
+        \\id = 0
+        \\class = "hid"
+        \\
+        \\[[report]]
+        \\name = "r"
+        \\interface = 0
+        \\size = 8
+    });
+    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(root);
+
+    var sup = try Supervisor.initForTest(allocator);
+    defer sup.deinit();
+    sup.sys_root = root;
+    try sup.startFromDirsWithRoot(&.{root}, "/nonexistent_dev_root_xyz");
+
+    try testing.expectEqual(@as(usize, 2), sup.configs.items.len);
+    try testing.expectEqualStrings(sup.config_meta.items[0].path, sup.config_meta.items[1].path);
+    const wired = (try sup.selectConfigFor("/dev/hidraw1", 0x1000, 0x0001)) orelse return error.NoSelection;
+    const dongle = (try sup.selectConfigFor("/dev/hidraw1", 0x1000, 0x0002)) orelse return error.NoSelection;
+    try testing.expectEqualStrings("Pad", wired.device.name);
+    try testing.expectEqualStrings("Pad (dongle)", dongle.device.name);
+    try testing.expectEqual(wired.report.len, dongle.report.len);
+    try testing.expect((try sup.selectConfigFor("/dev/hidraw1", 0x1000, 0x0003)) == null);
 }
 
 test "supervisor: a device's selection is explained once per plug" {

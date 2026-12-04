@@ -227,13 +227,28 @@ pub fn run(
             return e;
         };
         parsed_device = parsed;
-        const vid = std.math.cast(u16, parsed.value.device.vid) orelse return error.MalformedConfig;
-        const pid = std.math.cast(u16, parsed.value.device.pid) orelse return error.MalformedConfig;
         var denied = false;
-        opened = openHidrawByVidPid(vid, pid, &denied) catch |e| {
-            writer.print("error: no hidraw device matching {x:0>4}:{x:0>4}.\n", .{ vid, pid }) catch {};
+        // The first identity (device, then variants) that is plugged in wins.
+        var found: ?OpenedDevice = null;
+        var first_vid: u16 = 0;
+        var first_pid: u16 = 0;
+        for (0..device_mod.identityCount(&parsed.value)) |i| {
+            const id = device_mod.identityAt(&parsed.value, i);
+            const vid = std.math.cast(u16, id.device.vid) orelse return error.MalformedConfig;
+            const pid = std.math.cast(u16, id.device.pid) orelse return error.MalformedConfig;
+            if (i == 0) {
+                first_vid = vid;
+                first_pid = pid;
+            }
+            if (openHidrawByVidPid(vid, pid, &denied)) |dev| {
+                found = dev;
+                break;
+            } else |_| {}
+        }
+        opened = found orelse {
+            writer.print("error: no hidraw device matching {x:0>4}:{x:0>4}.\n", .{ first_vid, first_pid }) catch {};
             if (denied) perm_hint.writeInputGroupHint(writer);
-            return e;
+            return error.NoMatchingDevice;
         };
     } else {
         var dirs: [][]const u8 = &.{};

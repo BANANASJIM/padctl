@@ -398,14 +398,21 @@ fn firstExistingDir(dirs: []const []const u8) []const u8 {
 pub const ConfigMatch = struct {
     path: []const u8,
     iface_mask: ?u64,
+    /// Set when the file matched through a named `[[device.variant]]`.
+    variant: ?[]const u8 = null,
 };
+
+fn freeConfigMatch(allocator: std.mem.Allocator, m: ConfigMatch) void {
+    allocator.free(m.path);
+    if (m.variant) |v| allocator.free(v);
+}
 
 /// Every device TOML matching vid:pid across `dirs`, in resolution order; the
 /// first element is the file that wins. Caller owns the slice and the paths.
 pub fn collectConfigMatches(allocator: std.mem.Allocator, dirs: []const []const u8, vid: u16, pid: u16) ![]ConfigMatch {
     var matches: std.ArrayList(ConfigMatch) = .{};
     errdefer {
-        for (matches.items) |m| allocator.free(m.path);
+        for (matches.items) |m| freeConfigMatch(allocator, m);
         matches.deinit(allocator);
     }
     for (dirs) |devices_dir| {
@@ -423,23 +430,32 @@ pub fn collectConfigMatches(allocator: std.mem.Allocator, dirs: []const []const 
                 continue;
             };
             defer allocator.free(content);
-            const dev = (toml_extract.extractDeviceVidPid(allocator, content) catch null) orelse {
+            const ids = toml_extract.extractIdentities(allocator, content) catch {
                 allocator.free(full);
                 continue;
             };
-            toml_extract.freeDeviceInfo(allocator, dev);
-            if (dev.vid == vid and dev.pid == pid) {
-                try matches.append(allocator, .{ .path = full, .iface_mask = scan.interfaceIdMask(content) });
-            } else {
-                allocator.free(full);
+            defer allocator.free(ids);
+            var hit: ?toml_extract.Identity = null;
+            for (ids) |id| {
+                if (id.vid == vid and id.pid == pid) {
+                    hit = id;
+                    break;
+                }
             }
+            const id = hit orelse {
+                allocator.free(full);
+                continue;
+            };
+            const variant = if (id.variant_name) |n| try allocator.dupe(u8, n) else null;
+            errdefer if (variant) |v| allocator.free(v);
+            try matches.append(allocator, .{ .path = full, .iface_mask = scan.interfaceIdMask(content), .variant = variant });
         }
     }
     return matches.toOwnedSlice(allocator);
 }
 
 pub fn freeConfigMatches(allocator: std.mem.Allocator, matches: []ConfigMatch) void {
-    for (matches) |m| allocator.free(m.path);
+    for (matches) |m| freeConfigMatch(allocator, m);
     allocator.free(matches);
 }
 
@@ -469,7 +485,9 @@ pub fn printLayoutSelection(allocator: std.mem.Allocator, writer: anytype, match
         } else if (selected) {
             try writer.print("  shadowed: {s}\n", .{m.path});
         } else {
-            try writer.print("  config: {s} (matches USB layout)\n", .{m.path});
+            try writer.print("  config: {s}", .{m.path});
+            if (m.variant) |v| try writer.print(" [variant: {s}]", .{v});
+            try writer.writeAll(" (matches USB layout)\n");
             selected = true;
         }
     }
@@ -482,6 +500,7 @@ pub fn printProvenance(writer: anytype, matches: []const ConfigMatch) !void {
     for (matches, 0..) |m, i| {
         if (firstOverlapping(matches, i) != null) continue;
         try writer.print("  config: {s}", .{m.path});
+        if (m.variant) |v| try writer.print(" [variant: {s}]", .{v});
         var open = false;
         for (matches[i + 1 ..], i + 1..) |later, j| {
             const winner = firstOverlapping(matches, j) orelse continue;

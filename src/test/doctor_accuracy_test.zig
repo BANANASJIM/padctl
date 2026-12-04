@@ -263,6 +263,34 @@ test "doctor_accuracy: collectConfigMatches walks dirs in resolution order" {
     try testing.expectEqual(@as(usize, 0), none.len);
 }
 
+test "doctor_accuracy: collectConfigMatches matches a variant and reports its name" {
+    const allocator = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(root);
+    {
+        var f = try tmp.dir.createFile("pad.toml", .{});
+        defer f.close();
+        try f.writeAll("[device]\nname = \"Pad\"\nvid = 0x1000\npid = 0x0001\n\n[[device.variant]]\npid = 0x0002\nname = \"Pad dongle\"\n");
+    }
+
+    const base = try doctor.collectConfigMatches(allocator, &.{root}, 0x1000, 0x0001);
+    defer doctor.freeConfigMatches(allocator, base);
+    try testing.expectEqual(@as(usize, 1), base.len);
+    try testing.expect(base[0].variant == null);
+
+    const dongle = try doctor.collectConfigMatches(allocator, &.{root}, 0x1000, 0x0002);
+    defer doctor.freeConfigMatches(allocator, dongle);
+    try testing.expectEqual(@as(usize, 1), dongle.len);
+    try testing.expectEqualStrings("Pad dongle", dongle[0].variant.?);
+
+    var buf: std.ArrayList(u8) = .{};
+    defer buf.deinit(allocator);
+    try doctor.printProvenance(buf.writer(allocator), dongle);
+    try testing.expect(std.mem.indexOf(u8, buf.items, "[variant: Pad dongle]") != null);
+}
+
 test "doctor_accuracy: resolveDaemonConfigDirs with --config-dir returns only that dir" {
     const allocator = testing.allocator;
     const dirs = try doctor.resolveDaemonConfigDirs(

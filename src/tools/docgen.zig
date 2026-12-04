@@ -9,7 +9,18 @@ pub fn generateDevicePage(
     const dev = &cfg.device;
 
     try writer.print("# {s}\n\n", .{dev.name});
-    try writer.print("**VID:PID** `0x{x:0>4}:0x{x:0>4}`\n\n", .{ @as(u64, @intCast(dev.vid)), @as(u64, @intCast(dev.pid)) });
+    if (dev.variant.len == 0) {
+        try writer.print("**VID:PID** `0x{x:0>4}:0x{x:0>4}`\n\n", .{ @as(u64, @intCast(dev.vid)), @as(u64, @intCast(dev.pid)) });
+    } else {
+        try writer.writeAll("| VID:PID | Name |\n|---------|------|\n");
+        for (0..device.identityCount(cfg)) |i| {
+            const id = device.identityAt(cfg, i);
+            try writer.print("| `0x{x:0>4}:0x{x:0>4}` | {s} |\n", .{
+                @as(u64, @intCast(id.device.vid)), @as(u64, @intCast(id.device.pid)), id.device.name,
+            });
+        }
+        try writer.writeByte('\n');
+    }
     try writer.print("**Vendor** {s}\n\n", .{vendor});
 
     // Interfaces table
@@ -490,4 +501,21 @@ test "docgen: outputFilename uses device name instead of terse TOML stem" {
     const fname = try outputFilename(allocator, "devices/flydigi/vader5.toml", "Flydigi Vader 5 Pro");
     defer allocator.free(fname);
     try std.testing.expectEqualStrings("flydigi-flydigi-vader-5-pro.md", fname);
+}
+
+test "docgen: variants produce one page with a VID:PID table" {
+    const allocator = std.testing.allocator;
+    const toml_variant = try std.mem.replaceOwned(u8, allocator, test_toml, "[[device.interface]]", "[[device.variant]]\npid = 0x0ce7\nname = \"Sony DualSense (dongle)\"\n\n[[device.interface]]");
+    defer allocator.free(toml_variant);
+    const parsed = try device.parseString(allocator, toml_variant);
+    defer parsed.deinit();
+
+    var buf: std.ArrayList(u8) = .{};
+    defer buf.deinit(allocator);
+    try generateDevicePage(&parsed.value, "sony", buf.writer(allocator));
+
+    const out = buf.items;
+    try std.testing.expect(std.mem.indexOf(u8, out, "| `0x054c:0x0ce6` | Sony DualSense |") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "| `0x054c:0x0ce7` | Sony DualSense (dongle) |") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "**VID:PID**") == null);
 }

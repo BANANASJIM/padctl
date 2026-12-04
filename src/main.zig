@@ -1004,6 +1004,23 @@ fn selectUniqueDirectPhysicalKey(
     return allocator.dupe(u8, selected orelse return error.NoMatchingPhysicalDevice);
 }
 
+/// The first identity (device, then variants) with a hidraw node present,
+/// else the device itself.
+fn pluggedIdentity(allocator: std.mem.Allocator, cfg: *const config.device.DeviceConfig) config.device.DeviceConfig {
+    for (0..config.device.identityCount(cfg)) |i| {
+        const id = config.device.identityAt(cfg, i);
+        const vid = std.math.cast(u16, id.device.vid) orelse continue;
+        const pid = std.math.cast(u16, id.device.pid) orelse continue;
+        const found = io.hidraw.HidrawDevice.discoverAll(allocator, vid, pid) catch continue;
+        defer {
+            for (found) |path| allocator.free(path);
+            allocator.free(found);
+        }
+        if (found.len > 0) return id;
+    }
+    return config.device.identityAt(cfg, 0);
+}
+
 /// Resolve the single-config native route's stable identity before
 /// DeviceInstance opens/claims any interface. A direct invocation cannot
 /// choose between two controllers with the same VID:PID, so ambiguity fails
@@ -1587,6 +1604,7 @@ pub fn main() !void {
         std.process.exit(1);
     };
     defer device_cfg.deinit();
+    device_cfg.value = pluggedIdentity(allocator, &device_cfg.value);
 
     const user_cfg_mod = @import("config/user_config.zig");
     var user_cfg_pr = user_cfg_mod.load(allocator);

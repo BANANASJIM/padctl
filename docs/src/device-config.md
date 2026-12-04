@@ -12,6 +12,34 @@ Device configs are TOML files in `devices/<vendor>/<model>.toml`.
 | `mode` | string | no | Device mode identifier |
 | `block_kernel_drivers` | string[] | no | Kernel driver names to unbind via udev, e.g. `block_kernel_drivers = ["xpad"]`. The generated rule only detaches the kernel driver while a padctl daemon is running (its control socket exists), so a stopped daemon leaves the device to the kernel driver. When `padctl install` runs as root, it also walks `/sys/bus/usb/drivers/<driver>/unbind` for matching VID:PID pairs immediately. |
 
+### `[[device.variant]]`
+
+One config can answer to several VID:PIDs, for example a pad's wired and dongle
+modes that differ only in USB identity. Each variant behaves as the same config
+with that identity; nothing else can be overridden.
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `pid` | integer | yes | Product ID of the variant |
+| `vid` | integer | no | Vendor ID; defaults to `[device].vid` |
+| `name` | string | no | Name; defaults to `[device].name` |
+
+```toml
+[device]
+name = "GameSir Cyclone 2 (wired)"
+vid = 0x3537
+pid = 0x1053
+
+[[device.variant]]
+pid = 0x100b
+name = "GameSir Cyclone 2 (2.4G dongle)"
+```
+
+A duplicate VID:PID (including the `[device]` one) or a zero VID/PID is
+rejected. `[output]` is shared, so configs whose `[output]` mirrors their own
+PID stay separate files. Configs that differ in anything but identity are
+separate files too.
+
 ### `[[device.interface]]`
 
 | Field | Type | Required | Description |

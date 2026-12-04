@@ -1687,6 +1687,67 @@ test "install: extractVidPid parses block_kernel_drivers" {
     try testing.expectEqualStrings("hid_generic", entries.items[0].block_kernel_drivers[1]);
 }
 
+test "install: extractVidPid emits one entry per device variant" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    const toml_content =
+        \\[device]
+        \\name = "Pad"
+        \\vid = 0x1234
+        \\pid = 0x0001
+        \\block_kernel_drivers = ["xpad"]
+        \\
+        \\[[device.variant]]
+        \\pid = 0x0002
+        \\name = "Pad dongle"
+        \\
+        \\[[device.variant]]
+        \\vid = 0x4321
+        \\pid = 0x0003
+        \\
+        \\[[device.interface]]
+        \\id = 0
+        \\class = "vendor"
+    ;
+
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const tmp_path = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(tmp_path);
+    const toml_path = try std.fmt.allocPrint(allocator, "{s}/pad.toml", .{tmp_path});
+    defer allocator.free(toml_path);
+    {
+        var file = try std.fs.createFileAbsolute(toml_path, .{});
+        defer file.close();
+        try file.writeAll(toml_content);
+    }
+
+    var entries = std.ArrayList(UdevEntry){};
+    defer {
+        for (entries.items) |e| {
+            allocator.free(e.name);
+            for (e.block_kernel_drivers) |d| allocator.free(d);
+            if (e.block_kernel_drivers.len > 0) allocator.free(e.block_kernel_drivers);
+        }
+        entries.deinit(allocator);
+    }
+    try extractVidPid(allocator, toml_path, &entries);
+
+    try testing.expectEqual(@as(usize, 3), entries.items.len);
+    try testing.expectEqual(@as(u16, 0x0001), entries.items[0].pid);
+    try testing.expectEqual(@as(u16, 0x1234), entries.items[1].vid);
+    try testing.expectEqual(@as(u16, 0x0002), entries.items[1].pid);
+    try testing.expectEqualStrings("Pad dongle", entries.items[1].name);
+    try testing.expectEqual(@as(u16, 0x4321), entries.items[2].vid);
+    try testing.expectEqualStrings("Pad", entries.items[2].name);
+    for (entries.items) |e| {
+        try testing.expectEqual(@as(usize, 1), e.block_kernel_drivers.len);
+        try testing.expectEqualStrings("xpad", e.block_kernel_drivers[0]);
+        try testing.expect(e.needs_libusb);
+    }
+}
+
 test "install: generateDriverBlockRules produces unbind rules" {
     const testing = std.testing;
     const allocator = testing.allocator;
