@@ -117,6 +117,7 @@ pub const testing_support = struct {
     pub const gamesir_native_test = @import("test/gamesir_native_test.zig");
     pub const gamesir_cyclone2_test = @import("test/gamesir_cyclone2_test.zig");
     pub const dpad_hat_e2e_test = @import("test/dpad_hat_e2e_test.zig");
+    pub const sony_dpad_test = @import("test/sony_dpad_test.zig");
     pub const scuf_envision_pro_v2_test = @import("test/scuf_envision_pro_v2_test.zig");
     pub const flydigi_vader3_pro_test = @import("test/flydigi_vader3_pro_test.zig");
     pub const gyro_stick_e2e_test = @import("test/gyro_stick_e2e_test.zig");

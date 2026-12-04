@@ -32,6 +32,7 @@ left_y  = { offset = 2, type = "u8", transform = "scale(-32768, 32767), negate" 
 right_x = { offset = 3, type = "u8", transform = "scale(-32768, 32767)" }
 right_y = { offset = 4, type = "u8", transform = "scale(-32768, 32767), negate" }
 # Triggers: u8 0x00=released, 0xFF=fully pressed
+dpad    = { bits = [8, 0, 4] }
 lt      = { offset = 5, type = "u8" }
 rt      = { offset = 6, type = "u8" }
 # IMU: i16le; byte 7 = seq_number (ignored)
@@ -76,6 +77,7 @@ left_x  = { offset = 2, type = "u8", transform = "scale(-32768, 32767)" }
 left_y  = { offset = 3, type = "u8", transform = "scale(-32768, 32767), negate" }
 right_x = { offset = 4, type = "u8", transform = "scale(-32768, 32767)" }
 right_y = { offset = 5, type = "u8", transform = "scale(-32768, 32767), negate" }
+dpad    = { bits = [9, 0, 4] }
 lt      = { offset = 6, type = "u8" }
 rt      = { offset = 7, type = "u8" }
 gyro_x  = { offset = 17, type = "i16le" }

@@ -1210,7 +1210,8 @@ test "interpreter: DualSense all buttons released" {
     const interp = Interpreter.init(&parsed.value);
     var raw = [_]u8{0} ** 64;
     raw[0] = 0x01;
-    // bytes 8-10 = 0x00 → no buttons pressed
+    // dpad nibble 8 = neutral hat; bytes 9-10 = 0x00 → no buttons pressed
+    raw[8] = 0x08;
     const delta = (try interp.processReport(3, &raw)) orelse return error.NoMatch;
     const btns = delta.buttons orelse 0;
     try testing.expectEqual(@as(u32, 0), btns);

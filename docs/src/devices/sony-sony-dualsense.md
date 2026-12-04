@@ -18,6 +18,7 @@ Match: byte[0] = `0x01`
 
 | Name | Offset | Type | Transform |
 |------|--------|------|-----------|
+| `dpad` | bits[8,0,4] | `unsigned` | — |
 | `touch1_contact` | 37 | `u8` | — |
 | `accel_x` | 22 | `i16le` | — |
 | `sensor_timestamp` | 28 | `u32le` | — |
@@ -27,10 +28,10 @@ Match: byte[0] = `0x01`
 | `accel_y` | 24 | `i16le` | — |
 | `accel_z` | 26 | `i16le` | — |
 | `gyro_z` | 20 | `i16le` | — |
-| `gyro_y` | 18 | `i16le` | — |
-| `battery_level` | bits[53,0,4] | `unsigned` | — |
-| `right_x` | 3 | `u8` | scale(-32768, 32767) |
 | `gyro_x` | 16 | `i16le` | — |
+| `battery_level` | bits[53,0,4] | `unsigned` | — |
+| `gyro_y` | 18 | `i16le` | — |
+| `right_x` | 3 | `u8` | scale(-32768, 32767) |
 | `rt` | 6 | `u8` | — |
 | `left_y` | 2 | `u8` | scale(-32768, 32767), negate |
 | `right_y` | 4 | `u8` | scale(-32768, 32767), negate |
@@ -65,6 +66,7 @@ Match: byte[0] = `0x31`
 
 | Name | Offset | Type | Transform |
 |------|--------|------|-----------|
+| `dpad` | bits[9,0,4] | `unsigned` | — |
 | `touch1_contact` | 38 | `u8` | — |
 | `accel_x` | 23 | `i16le` | — |
 | `sensor_timestamp` | 29 | `u32le` | — |
@@ -74,10 +76,10 @@ Match: byte[0] = `0x31`
 | `accel_y` | 25 | `i16le` | — |
 | `accel_z` | 27 | `i16le` | — |
 | `gyro_z` | 21 | `i16le` | — |
-| `gyro_y` | 19 | `i16le` | — |
-| `battery_level` | bits[54,0,4] | `unsigned` | — |
-| `right_x` | 4 | `u8` | scale(-32768, 32767) |
 | `gyro_x` | 17 | `i16le` | — |
+| `battery_level` | bits[54,0,4] | `unsigned` | — |
+| `gyro_y` | 19 | `i16le` | — |
+| `right_x` | 4 | `u8` | scale(-32768, 32767) |
 | `rt` | 7 | `u8` | — |
 | `left_y` | 3 | `u8` | scale(-32768, 32767), negate |
 | `right_y` | 5 | `u8` | scale(-32768, 32767), negate |
