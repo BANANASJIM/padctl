@@ -54,8 +54,8 @@ left_x  = { offset = 7,  type = "i16le" }
 left_y  = { offset = 9,  type = "i16le" }
 right_x = { offset = 11, type = "i16le" }
 right_y = { offset = 13, type = "i16le" }
-lt      = { offset = 15, type = "i16le", transform = "scale(128, 256)" }
-rt      = { offset = 17, type = "i16le", transform = "scale(128, 256)" }
+lt      = { offset = 15, type = "i16le", transform = "scale(128, 256), clamp(0, 255)" }
+rt      = { offset = 17, type = "i16le", transform = "scale(128, 256), clamp(0, 255)" }
 accel_x = { offset = 23, type = "i16le" }
 accel_y = { offset = 25, type = "i16le" }
 accel_z = { offset = 27, type = "i16le" }
