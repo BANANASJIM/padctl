@@ -2570,7 +2570,15 @@ pub const Supervisor = struct {
             var path_owned = true;
             defer if (path_owned) self.allocator.free(toml_path);
 
-            const parsed = config_device.parseFile(self.allocator, toml_path) catch |err| {
+            // Read once: every variant entry is parsed from this same buffer.
+            const content = std.fs.cwd().readFileAlloc(self.allocator, toml_path, 1024 * 1024) catch |err| {
+                std.log.warn("skipping device config {s}: {}", .{ toml_path, err });
+                self.recordReloadFailure(toml_path, err);
+                continue;
+            };
+            defer self.allocator.free(content);
+
+            const parsed = config_device.parseFileContentAs(self.allocator, content, toml_path, 0) catch |err| {
                 std.log.warn("skipping device config {s}: {}", .{ toml_path, err });
                 self.recordReloadFailure(toml_path, err);
                 continue;
@@ -2579,16 +2587,13 @@ pub const Supervisor = struct {
             try self.appendConfig(parsed, toml_path, is_override);
             path_owned = false;
 
-            // One entry per variant: the same file, re-parsed so each entry
-            // owns its arena, with only the identity swapped.
+            // One entry per variant, each owning its own arena.
             for (1..variants + 1) |idx| {
-                const again = config_device.parseFile(self.allocator, toml_path) catch |err| {
+                const entry_parsed = config_device.parseFileContentAs(self.allocator, content, toml_path, idx) catch |err| {
                     std.log.warn("skipping device config {s}: {}", .{ toml_path, err });
                     self.recordReloadFailure(toml_path, err);
                     break;
                 };
-                var entry_parsed = again;
-                entry_parsed.value = config_device.identityAt(&again.value, idx);
                 const path_copy = try self.allocator.dupe(u8, toml_path);
                 self.appendConfig(entry_parsed, path_copy, is_override) catch |err| {
                     self.allocator.free(path_copy);

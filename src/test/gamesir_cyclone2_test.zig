@@ -35,7 +35,6 @@ test "Cyclone 2: keepalive, identity and interface" {
         const id = device.identityAt(&parsed.value, i);
         try testing.expectEqual(pid, id.device.pid);
         try testing.expectEqual(@as(i64, 0x3537), id.device.vid);
-        try testing.expectEqual(@as(?usize, i), device.findIdentity(&parsed.value, 0x3537, pid));
     }
 }
 

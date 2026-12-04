@@ -602,19 +602,11 @@ pub fn identityAt(cfg: *const DeviceConfig, idx: usize) DeviceConfig {
     return out;
 }
 
-/// First identity answering to vid:pid, null if none does.
-pub fn findIdentity(cfg: *const DeviceConfig, vid: i64, pid: i64) ?usize {
-    for (0..identityCount(cfg)) |i| {
-        const id = identityAt(cfg, i);
-        if (id.device.vid == vid and id.device.pid == pid) return i;
-    }
-    return null;
-}
-
 fn validateVariants(cfg: *const DeviceConfig) !void {
     for (0..identityCount(cfg)) |i| {
         const a = identityAt(cfg, i);
-        if (a.device.vid == 0 or a.device.pid == 0) return error.InvalidConfig;
+        if (a.device.vid <= 0 or a.device.vid > 0xffff) return error.InvalidConfig;
+        if (a.device.pid <= 0 or a.device.pid > 0xffff) return error.InvalidConfig;
         for (0..i) |j| {
             const b = identityAt(cfg, j);
             if (a.device.vid == b.device.vid and a.device.pid == b.device.pid) return error.InvalidConfig;
@@ -1432,6 +1424,17 @@ fn parseStringSource(
         result.deinit();
         return err;
     };
+    return result;
+}
+
+/// Parse `content` as identity `idx` (0 is `[device]`, N is `variant[N - 1]`).
+pub fn parseFileContentAs(allocator: std.mem.Allocator, content: []const u8, source: []const u8, idx: usize) !ParseResult {
+    var result = try parseStringSource(allocator, content, source);
+    if (idx >= identityCount(&result.value)) {
+        result.deinit();
+        return error.InvalidConfig;
+    }
+    result.value = identityAt(&result.value, idx);
     return result;
 }
 
@@ -4873,9 +4876,6 @@ test "device: variants expand to identities sharing one config" {
     try std.testing.expectEqual(@as(i64, 0x2000), third.device.vid);
     try std.testing.expectEqual(@as(i64, 3), third.device.pid);
     try std.testing.expectEqualStrings("Third", third.device.name);
-
-    try std.testing.expectEqual(@as(?usize, 2), findIdentity(cfg, 0x2000, 3));
-    try std.testing.expectEqual(@as(?usize, null), findIdentity(cfg, 0x1000, 9));
 }
 
 test "device: a config without variants has one identity" {
@@ -4897,6 +4897,28 @@ test "device: duplicate or zero variant identity is InvalidConfig" {
     const zero = try std.mem.replaceOwned(u8, allocator, variant_base, "pid = 0x0002", "pid = 0");
     defer allocator.free(zero);
     try std.testing.expectError(error.InvalidConfig, parseString(allocator, zero));
+}
+
+test "device: out-of-range or zero variant vid/pid is InvalidConfig" {
+    const allocator = std.testing.allocator;
+    const big_pid = try std.mem.replaceOwned(u8, allocator, variant_base, "pid = 0x0002", "pid = 0x10000");
+    defer allocator.free(big_pid);
+    try std.testing.expectError(error.InvalidConfig, parseString(allocator, big_pid));
+
+    const big_vid = try std.mem.replaceOwned(u8, allocator, variant_base, "vid = 0x2000", "vid = 0x10000");
+    defer allocator.free(big_vid);
+    try std.testing.expectError(error.InvalidConfig, parseString(allocator, big_vid));
+
+    const zero_vid = try std.mem.replaceOwned(u8, allocator, variant_base, "vid = 0x2000", "vid = 0");
+    defer allocator.free(zero_vid);
+    try std.testing.expectError(error.InvalidConfig, parseString(allocator, zero_vid));
+}
+
+test "device: parseFileContentAs picks an identity and rejects a missing one" {
+    const parsed = try parseFileContentAs(std.testing.allocator, variant_base, "t.toml", 2);
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(i64, 3), parsed.value.device.pid);
+    try std.testing.expectError(error.InvalidConfig, parseFileContentAs(std.testing.allocator, variant_base, "t.toml", 3));
 }
 
 test "device: variant without pid fails to parse" {

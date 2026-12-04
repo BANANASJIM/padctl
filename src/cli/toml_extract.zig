@@ -121,8 +121,12 @@ pub const Identity = struct {
     is_variant: bool = false,
 };
 
+/// Text between the first pair of quotes, so a trailing `# comment` is dropped.
 fn unquote(val: []const u8) []const u8 {
-    return std.mem.trim(u8, val, " \t\"'");
+    const t = std.mem.trim(u8, val, " \t");
+    if (t.len == 0 or (t[0] != '"' and t[0] != '\'')) return t;
+    const end = std.mem.indexOfScalarPos(u8, t, 1, t[0]) orelse return t[1..];
+    return t[1..end];
 }
 
 /// Every VID:PID a device TOML answers to: `[device]` first, then each
@@ -296,7 +300,7 @@ test "extractDeviceVidPid: tolerates inline comments" {
 test "extractIdentities: variants default vid and carry names" {
     const toml =
         "[device]\nname = \"Base\"\nvid = 0x1000\npid = 0x0001\n\n" ++
-        "[[device.variant]]\npid = 0x0002\nname = \"Dongle\"\n\n" ++
+        "[[device.variant]]\npid = 0x0002\nname = \"Dongle\" # 2.4G\n\n" ++
         "[[device.variant]]\nvid = 0x2000\npid = 0x0003\n\n" ++
         "[[device.interface]]\nid = 0\n";
     const ids = try extractIdentities(std.testing.allocator, toml);
