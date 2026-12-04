@@ -99,7 +99,30 @@ fn expectIdentities(path: []const u8, vid: i64, pids: []const i64) !void {
 }
 
 test "ps5 variants: wired and dongle PIDs are declared as device variants" {
-    try expectIdentities("devices/nacon/revolution5-pro-ps5.toml", 0x3285, &.{ 0x0d19, 0x0d18 });
+    const nacon = try device.parseFile(testing.allocator, "devices/nacon/revolution5-pro-ps5.toml");
+    defer nacon.deinit();
+    try testing.expectEqual(@as(usize, 3), device.identityCount(&nacon.value));
+    try testing.expectEqual(@as(i64, 0x0d19), device.identityAt(&nacon.value, 0).device.pid);
+    try testing.expectEqual(@as(i64, 0x3285), device.identityAt(&nacon.value, 1).device.vid);
+    try testing.expectEqual(@as(i64, 0x0d18), device.identityAt(&nacon.value, 1).device.pid);
+    const razer_id = device.identityAt(&nacon.value, 2);
+    try testing.expectEqual(@as(i64, 0x1532), razer_id.device.vid);
+    try testing.expectEqual(@as(i64, 0x0d18), razer_id.device.pid);
     try expectIdentities("devices/razer/raiju-v3-pro-ps5.toml", 0x1532, &.{ 0x1024, 0x1026 });
     try expectIdentities("devices/razer/wolverine-v2-pro-ps5.toml", 0x1532, &.{ 0x100b, 0x100c });
+}
+
+test "ps5 variants: packet sequence counter is declared at report offset 12" {
+    const paths = [_][]const u8{
+        "devices/nacon/revolution5-pro-ps5.toml",
+        "devices/razer/raiju-v3-pro-ps5.toml",
+        "devices/razer/wolverine-v2-pro-ps5.toml",
+    };
+    for (paths) |path| {
+        const parsed = try device.parseFile(testing.allocator, path);
+        defer parsed.deinit();
+        const sq = parsed.value.report[0].sequence orelse return error.NoSequence;
+        try testing.expectEqual(@as(i64, 12), sq.offset);
+        try testing.expectEqual(@as(i64, 4), sq.size);
+    }
 }

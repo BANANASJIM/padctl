@@ -323,6 +323,32 @@ Optional integrity check on the report.
 | `expect.offset` | integer | Where the checksum is stored in the report |
 | `expect.type` | string | Storage type of the checksum field |
 
+### `sequence`
+
+Optional. Names the counter bytes of a report that change on every fresh frame. Some wireless dongles keep replaying the last frame after the pad drops out; with `sequence` set, padctl discards those repeats instead of holding the last pressed buttons.
+
+```toml
+[[report]]
+name = "main"
+interface = 0
+size = 64
+sequence = { offset = 12, size = 4 }
+```
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `offset` | integer | First byte of the counter |
+| `size` | integer | Counter length in bytes, 1 to 8; `offset + size` must fit in `size` of the report |
+
+How it works, per report:
+
+- The first matching report only records the counter and is dropped.
+- A report whose counter bytes differ from the previous one is fresh and is processed normally.
+- A report with the same counter bytes is stale and is dropped.
+- If no fresh report arrives for 500 ms, whether stale repeats keep coming or the dongle goes completely silent, padctl emits one neutral state (buttons, sticks, triggers and motion zeroed, touch released, battery untouched) so nothing stays held. Fresh reports then resume normally. The 500 ms is fixed, taken from SDL's disconnect timeout; a one-shot timer covers the silent case and is only armed for devices that have a `sequence` report.
+
+Stale reports still count as matched, so they do not trigger the "no report matched" warning. `sequence` is not applied when a WASM plugin overrides report parsing.
+
 ## `[commands.<name>]`
 
 Output command templates (rumble, LED, adaptive triggers, etc.). Template placeholders use `{name:type}` syntax.

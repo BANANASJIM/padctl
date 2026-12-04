@@ -4,6 +4,7 @@
 |---------|------|
 | `0x3285:0x0d19` | Nacon Revolution 5 Pro (PS5 mode) |
 | `0x3285:0x0d18` | Nacon Revolution 5 Pro (PS5 mode, dongle) |
+| `0x1532:0x0d18` | Nacon Revolution 5 Pro (PS5 mode, dongle, Razer ID) |
 
 **Vendor** nacon
 

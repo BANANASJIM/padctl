@@ -97,7 +97,7 @@ Contributions for any controller are welcome. Most devices need only one TOML fi
 
 | Device | Status | What helps |
 |--------|--------|------------|
-| Nacon Revolution 5 Pro (PS5 mode, 3285:0d19 / 0d18) | Config added (one file covers both PIDs) from SDL's PS5 driver, untested | Confirm buttons, rumble, touchpad and back buttons; HID interface 3 is inferred for both 0d19 and 0d18 (not confirmed by a descriptor). [Evidence](https://github.com/ValveSoftware/steam-devices/issues/76) (0d19/0d17 report; no interface number) |
+| Nacon Revolution 5 Pro (PS5 mode, 3285:0d19, 3285:0d18, 1532:0d18) | Config added (one file covers all three IDs) from SDL's PS5 driver, untested | Confirm buttons, rumble, touchpad and back buttons; HID interface 3 is inferred for all three IDs (not confirmed by a descriptor). [Evidence](https://github.com/ValveSoftware/steam-devices/issues/76) (0d19/0d17 report; no interface number) |
 | Razer Raiju V3 Pro (1532:1024 / 1026), Kitsune (1532:1012), Wolverine V2 Pro PS5 (1532:100b / 100c) | Configs added (one file per model; Raiju and Wolverine cover wired and dongle) from SDL's PS5 driver, untested | Confirm buttons, back buttons and touchpad; HID interface confirmed for 100c (interface 3, [evidence](https://github.com/openrazer/openrazer/issues/2555)) and 1012 (interface 0, [evidence](https://github.com/openrazer/openrazer/issues/2978)); interface 3 is inferred for 1024, 1026 and 100b |
 
 </details>

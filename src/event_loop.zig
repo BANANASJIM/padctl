@@ -34,6 +34,7 @@ const RumbleWriter = rumble_writer_mod.RumbleWriter;
 const rumble_log = std.log.scoped(.rumble);
 const input_trace = @import("diagnostics/input_trace.zig");
 const report_watch = @import("core/report_watch.zig");
+const sequence_gate = @import("core/sequence_gate.zig");
 const hexBytes = @import("diagnostics/hex_bytes.zig").hex;
 const flight_recorder = @import("diagnostics/flight_recorder.zig");
 const socket_client = @import("cli/socket_client.zig");
@@ -49,12 +50,13 @@ pub const Slots = struct {
     pub const rumble_stop: usize = 3;
     pub const macro_timer: usize = 4;
     pub const keepalive: usize = 5;
-    pub const device_base: usize = 6;
+    pub const sequence_timer: usize = 6;
+    pub const device_base: usize = 7;
 };
 
-// signal + stop + layer_timer + rumble_stop + macro_timer + keepalive = 6 fixed; up to 6 device interfaces;
+// signal + stop + layer_timer + rumble_stop + macro_timer + keepalive + sequence_timer = 7 fixed; up to 6 device interfaces;
 // plus up to three output-side sources and the rumble-writer completion.
-pub const FIXED_SLOT_COUNT: usize = 6;
+pub const FIXED_SLOT_COUNT: usize = 7;
 pub const MAX_DEVICE_INTERFACES: usize = 6;
 pub const MAX_FDS: usize = FIXED_SLOT_COUNT + MAX_DEVICE_INTERFACES + 4;
 
@@ -459,6 +461,7 @@ pub const EventLoop = struct {
     fd_count: usize,
     device_count: usize,
     report_watch: [MAX_DEVICE_INTERFACES]report_watch.ReportWatch = [_]report_watch.ReportWatch{.{}} ** MAX_DEVICE_INTERFACES,
+    sequence_gate: sequence_gate.SequenceGate = .{},
     signal_fd: posix.fd_t,
     stop_r: posix.fd_t,
     stop_w: posix.fd_t,
@@ -476,6 +479,10 @@ pub const EventLoop = struct {
     /// Periodic timerfd for the init keepalive command (slot 5).
     keepalive_fd: posix.fd_t,
     keepalive: ?Keepalive = null,
+    /// One-shot timerfd (slot 6): fires when a `sequence` report has gone
+    /// quiet for the gate's release delay.
+    sequence_timer_fd: posix.fd_t,
+    sequence_timer_armed: bool = false,
     synced_layer_gen: u32 = 0,
     output_applied: output_state.Applied = .{},
     /// State machine that tracks per-effect deadlines and decides when
@@ -552,6 +559,8 @@ pub const EventLoop = struct {
 
         const keepalive_fd = try posix.timerfd_create(.MONOTONIC, .{ .CLOEXEC = true, .NONBLOCK = true });
         errdefer posix.close(keepalive_fd);
+        const sequence_timer_fd = try posix.timerfd_create(.MONOTONIC, .{ .CLOEXEC = true, .NONBLOCK = true });
+        errdefer posix.close(sequence_timer_fd);
 
         var loop = EventLoop{
             .pollfds = undefined,
@@ -566,6 +575,7 @@ pub const EventLoop = struct {
             .rumble_scheduler = .{},
             .macro_timer_fd = macro_timer_fd,
             .keepalive_fd = keepalive_fd,
+            .sequence_timer_fd = sequence_timer_fd,
             .uinput_ff_slot = null,
             .uhid_output_slot = null,
             .native_rumble_slot = null,
@@ -590,6 +600,7 @@ pub const EventLoop = struct {
         loop.pollfds[Slots.rumble_stop] = .{ .fd = rumble_stop_fd, .events = posix.POLL.IN, .revents = 0 };
         loop.pollfds[Slots.macro_timer] = .{ .fd = macro_timer_fd, .events = posix.POLL.IN, .revents = 0 };
         loop.pollfds[Slots.keepalive] = .{ .fd = keepalive_fd, .events = posix.POLL.IN, .revents = 0 };
+        loop.pollfds[Slots.sequence_timer] = .{ .fd = sequence_timer_fd, .events = posix.POLL.IN, .revents = 0 };
         loop.fd_count = FIXED_SLOT_COUNT;
         loop.device_base = Slots.device_base;
 
@@ -606,6 +617,66 @@ pub const EventLoop = struct {
         self.pollfds[slot] = device.pollfd();
         self.device_count += 1;
         self.fd_count += 1;
+    }
+
+    /// Apply one input delta: state, mapper, then every output. `raw` is the
+    /// report it came from (empty for a synthesized neutral frame).
+    fn dispatchInputDelta(
+        self: *EventLoop,
+        ctx: EventLoopContext,
+        delta: GamepadStateDelta,
+        interface_id: u8,
+        raw: []const u8,
+        dt_ms: u32,
+        now: i128,
+    ) void {
+        const input_buttons_before = self.gamepad_state.buttons;
+        self.gamepad_state.applyDelta(delta);
+        input_trace.logInputEdge(
+            ctx.device_tag,
+            interface_id,
+            input_buttons_before,
+            self.gamepad_state.buttons,
+            raw,
+            now,
+        );
+
+        if (ctx.mapper) |m| {
+            const events = m.apply(delta, dt_ms, now) catch |err| {
+                std.log.err("mapper.apply failed: {}", .{err});
+                return;
+            };
+            if (events.timer_request) |tr| switch (tr) {
+                .arm => |ms| armTimer(self.timer_fd, ms),
+                .disarm => disarmTimer(self.timer_fd),
+            };
+            if (events.chord_switch_request) |idx| dispatchChordSwitch(idx);
+            self.emitGamepadOutput(ctx, events.gamepad, now, "input") catch |err| {
+                std.log.err("output.emit failed: {}", .{err});
+                return;
+            };
+            if (ctx.imu_output) |imu_out| {
+                imu_out.emit(events.gamepad) catch |err| {
+                    std.log.warn("imu emit failed: {}", .{err});
+                };
+            }
+            if (ctx.touchpad_output) |tp| tp.emitTouch(events.gamepad) catch {};
+            if (ctx.aux_output) |ao| {
+                if (events.aux.len > 0) ao.emitAux(events.aux.slice()) catch {};
+            }
+        } else {
+            self.gamepad_state.synthesizeDpadAxes();
+            self.emitGamepadOutput(ctx, self.gamepad_state, now, "input") catch |err| {
+                std.log.err("output.emit failed: {}", .{err});
+                return;
+            };
+            if (ctx.imu_output) |imu_out| {
+                imu_out.emit(self.gamepad_state) catch |err| {
+                    std.log.warn("imu emit failed: {}", .{err});
+                };
+            }
+            if (ctx.touchpad_output) |tp| tp.emitTouch(self.gamepad_state) catch {};
+        }
     }
 
     fn emitGamepadOutput(
@@ -634,6 +705,61 @@ pub const EventLoop = struct {
             self.pollfds[self.device_base + i] = dev.pollfd();
         }
         self.report_watch = [_]report_watch.ReportWatch{.{}} ** MAX_DEVICE_INTERFACES;
+        self.sequence_gate.reset();
+        self.disarmSequenceTimer();
+    }
+
+    /// `.fresh` for reports without a `sequence` key. Keeps the silence timer
+    /// armed while any sequence report is live.
+    fn gateSequence(
+        self: *EventLoop,
+        interp: *const Interpreter,
+        cr: *const interpreter_mod.CompiledReport,
+        raw: []const u8,
+        now: i128,
+    ) sequence_gate.Verdict {
+        const sq = cr.sequence orelse return .fresh;
+        const idx = interp.reportIndex(cr);
+        const verdict = self.sequence_gate.observe(idx, raw[sq.offset..][0..sq.size], now);
+        if (verdict == .release) {
+            if (!self.sequence_gate.anyLive()) self.disarmSequenceTimer();
+        } else if (!self.sequence_timer_armed and self.sequence_gate.isLive(idx)) {
+            self.armSequenceTimer(self.sequence_gate.release_after_ns);
+        }
+        return verdict;
+    }
+
+    fn armSequenceTimer(self: *EventLoop, ns: i128) void {
+        const clamped: i64 = @intCast(@max(ns, 1));
+        const spec = linux.itimerspec{
+            .it_interval = .{ .sec = 0, .nsec = 0 },
+            .it_value = .{ .sec = @divTrunc(clamped, std.time.ns_per_s), .nsec = @rem(clamped, std.time.ns_per_s) },
+        };
+        if (linux.E.init(linux.timerfd_settime(self.sequence_timer_fd, .{}, &spec, null)) == .SUCCESS)
+            self.sequence_timer_armed = true;
+    }
+
+    fn disarmSequenceTimer(self: *EventLoop) void {
+        disarmTimer(self.sequence_timer_fd);
+        self.sequence_timer_armed = false;
+    }
+
+    /// No fresh report for the full delay, stale or not: release once through
+    /// the same path a stale-triggered release takes.
+    fn onSequenceTimer(self: *EventLoop, ctx: EventLoopContext, dt_ms: u32, now: i128) void {
+        var expiry: [8]u8 = undefined;
+        _ = posix.read(self.sequence_timer_fd, &expiry) catch {};
+        self.sequence_timer_armed = false;
+        const ex = self.sequence_gate.expire(now);
+        if (ex.next_ns) |n| self.armSequenceTimer(n);
+        if (!ex.release) return;
+        if (ctx.generic_state) |gs| {
+            // Zero every value, as quiesceOutputs does for generic devices.
+            @memset(gs.values[0..gs.count], 0);
+            if (ctx.generic_output) |go| go.emitGeneric(gs) catch {};
+        } else {
+            self.dispatchInputDelta(ctx, sequence_gate.neutralDelta(), 0, &.{}, dt_ms, now);
+        }
     }
 
     pub fn addUinputFf(self: *EventLoop, fd: posix.fd_t) !void {
@@ -1032,13 +1158,20 @@ pub const EventLoop = struct {
                         if (ctx.interpreter.matchReport(interface_id, buf[0..n])) |cr| {
                             if (buf[0..n].len >= @as(usize, @intCast(cr.src.size))) {
                                 interpreter_mod.verifyChecksumCompiled(cr, buf[0..n]) catch continue;
-                                generic.extractGenericFields(gs, buf[0..n]);
+                                const verdict = self.gateSequence(ctx.interpreter, cr, buf[0..n], now);
+                                if (verdict == .drop) continue;
+                                if (verdict == .release) {
+                                    // Zero every value, as quiesceOutputs does for generic devices.
+                                    @memset(gs.values[0..gs.count], 0);
+                                } else {
+                                    generic.extractGenericFields(gs, buf[0..n]);
+                                }
                                 if (ctx.generic_output) |go| go.emitGeneric(gs) catch {};
                             }
                         }
                     } else {
                         // Gamepad path
-                        const maybe_delta: ?GamepadStateDelta = blk: {
+                        var maybe_delta: ?GamepadStateDelta = blk: {
                             if (ctx.wasm_plugin) |wp| {
                                 if (ctx.wasm_override_report) {
                                     var out_buf: [64]u8 = undefined;
@@ -1060,56 +1193,18 @@ pub const EventLoop = struct {
                                     logUnmatchedReports(ctx.device_tag, interface_id, reason, &self.report_watch[i]);
                                 }
                             }
-                        }
-                        if (maybe_delta) |delta| {
-                            const input_buttons_before = self.gamepad_state.buttons;
-                            self.gamepad_state.applyDelta(delta);
-                            input_trace.logInputEdge(
-                                ctx.device_tag,
-                                interface_id,
-                                input_buttons_before,
-                                self.gamepad_state.buttons,
-                                buf[0..n],
-                                now,
-                            );
-
-                            if (ctx.mapper) |m| {
-                                const events = m.apply(delta, dt_ms, now) catch |err| {
-                                    std.log.err("mapper.apply failed: {}", .{err});
-                                    continue;
-                                };
-                                if (events.timer_request) |tr| switch (tr) {
-                                    .arm => |ms| armTimer(self.timer_fd, ms),
-                                    .disarm => disarmTimer(self.timer_fd),
-                                };
-                                if (events.chord_switch_request) |idx| dispatchChordSwitch(idx);
-                                self.emitGamepadOutput(ctx, events.gamepad, now, "input") catch |err| {
-                                    std.log.err("output.emit failed: {}", .{err});
-                                    continue;
-                                };
-                                if (ctx.imu_output) |imu_out| {
-                                    imu_out.emit(events.gamepad) catch |err| {
-                                        std.log.warn("imu emit failed: {}", .{err});
+                            // Stale reports matched; only the delta is withheld.
+                            if (maybe_delta != null) {
+                                if (ctx.interpreter.matchReport(interface_id, buf[0..n])) |cr| {
+                                    maybe_delta = switch (self.gateSequence(ctx.interpreter, cr, buf[0..n], now)) {
+                                        .fresh => maybe_delta,
+                                        .drop => null,
+                                        .release => sequence_gate.neutralDelta(),
                                     };
                                 }
-                                if (ctx.touchpad_output) |tp| tp.emitTouch(events.gamepad) catch {};
-                                if (ctx.aux_output) |ao| {
-                                    if (events.aux.len > 0) ao.emitAux(events.aux.slice()) catch {};
-                                }
-                            } else {
-                                self.gamepad_state.synthesizeDpadAxes();
-                                self.emitGamepadOutput(ctx, self.gamepad_state, now, "input") catch |err| {
-                                    std.log.err("output.emit failed: {}", .{err});
-                                    continue;
-                                };
-                                if (ctx.imu_output) |imu_out| {
-                                    imu_out.emit(self.gamepad_state) catch |err| {
-                                        std.log.warn("imu emit failed: {}", .{err});
-                                    };
-                                }
-                                if (ctx.touchpad_output) |tp| tp.emitTouch(self.gamepad_state) catch {};
                             }
                         }
+                        if (maybe_delta) |delta| self.dispatchInputDelta(ctx, delta, interface_id, buf[0..n], dt_ms, now);
                     }
                 }
             }
@@ -1303,6 +1398,10 @@ pub const EventLoop = struct {
                 self.onKeepalive(ctx.devices);
             }
 
+            if (self.pollfds[Slots.sequence_timer].revents & posix.POLL.IN != 0) {
+                self.onSequenceTimer(ctx, dt_ms, now);
+            }
+
             // Macro timerfd (slot 4): separate fd so macro delays cannot be
             // clobbered by layer-hold arm/disarm. Routes to the macro-only
             // expiry handler — must not promote a PENDING layer when a macro
@@ -1352,6 +1451,7 @@ pub const EventLoop = struct {
         posix.close(self.rumble_stop_fd);
         posix.close(self.macro_timer_fd);
         posix.close(self.keepalive_fd);
+        posix.close(self.sequence_timer_fd);
     }
 
     /// Re-send `bytes` (zero-padded to `report_size`) on `devices[dev_idx]`.
@@ -1487,12 +1587,12 @@ test "event_loop: EventLoop.addUinputFf registers fd and increments fd_count" {
     defer posix.close(pfds[1]);
 
     try loop.addUinputFf(pfds[0]);
-    // Fixed slots 0..5 are signalfd, stop_pipe, layer timer_fd,
-    // rumble_stop_fd, macro_timer_fd, keepalive_fd; the FF fd becomes slot 6,
-    // fd_count goes 6 → 7.
-    try testing.expectEqual(@as(usize, 7), loop.fd_count);
+    // Fixed slots 0..6 are signalfd, stop_pipe, layer timer_fd,
+    // rumble_stop_fd, macro_timer_fd, keepalive_fd, sequence_timer_fd; the FF
+    // fd lands right after them.
+    try testing.expectEqual(@as(usize, FIXED_SLOT_COUNT + 1), loop.fd_count);
     try testing.expectEqual(@as(usize, 0), loop.device_count);
-    try testing.expectEqual(@as(?usize, 6), loop.uinput_ff_slot);
+    try testing.expectEqual(@as(?usize, FIXED_SLOT_COUNT), loop.uinput_ff_slot);
     try testing.expectEqual(pfds[0], loop.pollfds[Slots.device_base].fd);
 }
 
@@ -1561,7 +1661,8 @@ test "event_loop: EventLoop.initManaged creates eventfd and timerfds" {
     // slot 0 = eventfd, slot 1 = stop_pipe, slot 2 = layer timer_fd,
     // slot 3 = rumble-stop timerfd, slot 4 = macro timerfd
     try testing.expect(loop.macro_timer_fd >= 0);
-    try testing.expectEqual(@as(usize, 6), loop.fd_count);
+    try testing.expect(loop.sequence_timer_fd >= 0);
+    try testing.expectEqual(@as(usize, FIXED_SLOT_COUNT), loop.fd_count);
     try testing.expectEqual(@as(usize, 0), loop.device_count);
 }
 
@@ -1585,9 +1686,9 @@ test "event_loop: EventLoop.addDevice registers fd" {
 
     try loop.addDevice(dev);
     // Fixed slots: 0=signalfd, 1=stop_pipe, 2=layer timer_fd,
-    // 3=rumble_stop_fd, 4=macro timerfd, 5=keepalive. First device lands at slot 6,
-    // fd_count goes 6 → 7.
-    try testing.expectEqual(@as(usize, 7), loop.fd_count);
+    // 3=rumble_stop_fd, 4=macro timerfd, 5=keepalive, 6=sequence timer. First
+    // device lands at Slots.device_base.
+    try testing.expectEqual(@as(usize, FIXED_SLOT_COUNT + 1), loop.fd_count);
     try testing.expectEqual(@as(usize, 1), loop.device_count);
     try testing.expectEqual(mock.pipe_r, loop.pollfds[Slots.device_base].fd);
 }
@@ -2133,6 +2234,221 @@ test "event_loop: reports that never match a [[report]] are flagged once" {
     var replacement = [_]DeviceIO{dev};
     try loop.rebindDevices(&replacement);
     try testing.expect(!loop.report_watch[0].warned);
+}
+
+const sequence_toml =
+    \\[device]
+    \\name = "T"
+    \\vid = 1
+    \\pid = 2
+    \\[[device.interface]]
+    \\id = 0
+    \\class = "hid"
+    \\[[report]]
+    \\name = "r"
+    \\interface = 0
+    \\size = 3
+    \\sequence = { offset = 1, size = 1 }
+    \\[report.match]
+    \\offset = 0
+    \\expect = [0x01]
+    \\[report.button_group]
+    \\source = { offset = 2, size = 1 }
+    \\map = { A = 0 }
+;
+
+fn runSequenceFrames(frames: []const []const u8, release_after_ns: ?i128, out: *MockOutput, run_ms: u64) !EventLoop {
+    const allocator = testing.allocator;
+    var loop = try EventLoop.initManaged();
+    errdefer loop.deinit();
+    if (release_after_ns) |r| loop.sequence_gate.release_after_ns = r;
+
+    var mock = try MockDeviceIO.init(allocator, frames);
+    defer mock.deinit();
+    const dev = mock.deviceIO();
+    try loop.addDevice(dev);
+
+    const parsed = try device_mod.parseString(allocator, sequence_toml);
+    defer parsed.deinit();
+    const interp = Interpreter.init(&parsed.value);
+
+    try mock.signal();
+
+    const RunCtx = struct {
+        loop: *EventLoop,
+        elc: EventLoopContext,
+    };
+    var devs = [_]DeviceIO{dev};
+    var ctx = RunCtx{
+        .loop = &loop,
+        .elc = .{ .devices = &devs, .interpreter = &interp, .output = out.outputDevice(), .poll_timeout_ms = 100 },
+    };
+    const T = struct {
+        fn run(c: *RunCtx) !void {
+            try c.loop.run(c.elc);
+        }
+    };
+    const thread = try std.Thread.spawn(.{}, T.run, .{&ctx});
+    std.Thread.sleep(run_ms * std.time.ns_per_ms);
+    loop.stop();
+    thread.join();
+    return loop;
+}
+
+test "event_loop: stale frames with changed button bytes never reach the output" {
+    var out = MockOutput.init(testing.allocator);
+    defer out.deinit();
+    // baseline (dropped), fresh A down, then the dongle replays seq 2 with other buttons.
+    const frames = [_][]const u8{
+        &.{ 0x01, 0x01, 0x00 },
+        &.{ 0x01, 0x02, 0x01 },
+        &.{ 0x01, 0x02, 0x00 },
+        &.{ 0x01, 0x02, 0x00 },
+    };
+    var loop = try runSequenceFrames(&frames, null, &out, 20);
+    defer loop.deinit();
+    try testing.expectEqual(@as(usize, 1), out.diffs.items.len);
+    try testing.expectEqual(@as(u64, 1), loop.gamepad_state.buttons);
+    try testing.expect(!loop.report_watch[0].warned);
+    try testing.expect(loop.report_watch[0].matched_any);
+}
+
+test "event_loop: stale run past the threshold releases everything once" {
+    var out = MockOutput.init(testing.allocator);
+    defer out.deinit();
+    const frames = [_][]const u8{
+        &.{ 0x01, 0x01, 0x00 },
+        &.{ 0x01, 0x02, 0x01 },
+        &.{ 0x01, 0x02, 0x01 },
+        &.{ 0x01, 0x02, 0x01 },
+        &.{ 0x01, 0x03, 0x01 },
+    };
+    var loop = try runSequenceFrames(&frames, 0, &out, 20);
+    defer loop.deinit();
+    // press, one release on the first stale frame, press again on the fresh
+    // one, then the timer releases it once the frames stop.
+    try testing.expectEqual(@as(usize, 4), out.diffs.items.len);
+    try testing.expectEqual(@as(?u64, 1), out.diffs.items[0].buttons);
+    try testing.expectEqual(@as(?u64, 0), out.diffs.items[1].buttons);
+    try testing.expectEqual(@as(?u64, 1), out.diffs.items[2].buttons);
+    try testing.expectEqual(@as(?u64, 0), out.diffs.items[3].buttons);
+}
+
+test "event_loop: rebind forgets the sequence baseline" {
+    var out = MockOutput.init(testing.allocator);
+    defer out.deinit();
+    const frames = [_][]const u8{&.{ 0x01, 0x01, 0x00 }};
+    var loop = try runSequenceFrames(&frames, null, &out, 20);
+    defer loop.deinit();
+    try testing.expect(loop.sequence_gate.slots[0].has_baseline);
+    try testing.expect(loop.sequence_timer_armed);
+    var none = [_]DeviceIO{};
+    loop.device_count = 0;
+    try loop.rebindDevices(&none);
+    try testing.expect(!loop.sequence_gate.slots[0].has_baseline);
+    try testing.expect(!loop.sequence_timer_armed);
+}
+
+test "event_loop: silence past the threshold releases through the timer" {
+    const allocator = testing.allocator;
+    var out = MockOutput.init(allocator);
+    defer out.deinit();
+    const frames = [_][]const u8{
+        &.{ 0x01, 0x01, 0x00 }, // baseline
+        &.{ 0x01, 0x02, 0x01 }, // fresh: A down, then the dongle goes silent
+    };
+    var loop = try runSequenceFrames(&frames, 30 * std.time.ns_per_ms, &out, 150);
+    defer loop.deinit();
+    try testing.expectEqual(@as(usize, 2), out.diffs.items.len);
+    try testing.expectEqual(@as(?u64, 1), out.diffs.items[0].buttons);
+    try testing.expectEqual(@as(?u64, 0), out.diffs.items[1].buttons);
+    try testing.expectEqual(@as(u64, 0), loop.gamepad_state.buttons);
+    try testing.expect(!loop.sequence_timer_armed);
+}
+
+test "event_loop: sequence timer release, then a fresh report recovers (injected time)" {
+    const allocator = testing.allocator;
+    var out = MockOutput.init(allocator);
+    defer out.deinit();
+    var loop = try EventLoop.initManaged();
+    defer loop.deinit();
+    const parsed = try device_mod.parseString(allocator, sequence_toml);
+    defer parsed.deinit();
+    const interp = Interpreter.init(&parsed.value);
+    var devs = [_]DeviceIO{};
+    const ctx = EventLoopContext{ .devices = &devs, .interpreter = &interp, .output = out.outputDevice() };
+    const ms = std.time.ns_per_ms;
+
+    const feed = struct {
+        fn run(l: *EventLoop, c: EventLoopContext, raw: []const u8, now: i128) void {
+            const cr = c.interpreter.matchReport(0, raw).?;
+            const verdict = l.gateSequence(c.interpreter, cr, raw, now);
+            if (verdict != .fresh) return;
+            const delta = (c.interpreter.processReport(0, raw) catch unreachable).?;
+            l.dispatchInputDelta(c, delta, 0, raw, 1, now);
+        }
+    }.run;
+
+    feed(&loop, ctx, &.{ 0x01, 0x01, 0x00 }, 0 * ms); // baseline
+    feed(&loop, ctx, &.{ 0x01, 0x02, 0x01 }, 10 * ms); // A down
+    try testing.expectEqual(@as(u64, 1), loop.gamepad_state.buttons);
+    try testing.expect(loop.sequence_timer_armed);
+
+    // Timer fires early: not silent long enough yet, so it re-arms for the rest.
+    loop.onSequenceTimer(ctx, 1, 300 * ms);
+    try testing.expectEqual(@as(u64, 1), loop.gamepad_state.buttons);
+    try testing.expect(loop.sequence_timer_armed);
+
+    loop.onSequenceTimer(ctx, 1, 510 * ms);
+    try testing.expectEqual(@as(u64, 0), loop.gamepad_state.buttons);
+    try testing.expect(!loop.sequence_timer_armed);
+    try testing.expectEqual(@as(usize, 2), out.diffs.items.len);
+
+    // Nothing more to release until a fresh report arrives.
+    loop.onSequenceTimer(ctx, 1, 900 * ms);
+    try testing.expectEqual(@as(usize, 2), out.diffs.items.len);
+
+    feed(&loop, ctx, &.{ 0x01, 0x03, 0x01 }, 1000 * ms);
+    try testing.expectEqual(@as(u64, 1), loop.gamepad_state.buttons);
+    try testing.expect(loop.sequence_timer_armed);
+    try testing.expectEqual(@as(usize, 3), out.diffs.items.len);
+}
+
+test "event_loop: sequence timer is not armed without a sequence report" {
+    var out = MockOutput.init(testing.allocator);
+    defer out.deinit();
+    const allocator = testing.allocator;
+    var loop = try EventLoop.initManaged();
+    defer loop.deinit();
+    const frames = [_][]const u8{&.{ 0x01, 0x05, 0x00 }};
+    var mock = try MockDeviceIO.init(allocator, &frames);
+    defer mock.deinit();
+    const dev = mock.deviceIO();
+    try loop.addDevice(dev);
+    const parsed = try device_mod.parseString(allocator, minimal_toml);
+    defer parsed.deinit();
+    const interp = Interpreter.init(&parsed.value);
+    try mock.signal();
+    const RunCtx = struct {
+        loop: *EventLoop,
+        elc: EventLoopContext,
+    };
+    var devs = [_]DeviceIO{dev};
+    var ctx = RunCtx{
+        .loop = &loop,
+        .elc = .{ .devices = &devs, .interpreter = &interp, .output = out.outputDevice(), .poll_timeout_ms = 100 },
+    };
+    const T = struct {
+        fn run(c: *RunCtx) !void {
+            try c.loop.run(c.elc);
+        }
+    };
+    const thread = try std.Thread.spawn(.{}, T.run, .{&ctx});
+    std.Thread.sleep(20 * std.time.ns_per_ms);
+    loop.stop();
+    thread.join();
+    try testing.expect(!loop.sequence_timer_armed);
+    try testing.expectEqual(@as(usize, 1), out.diffs.items.len);
 }
 
 // --- Adaptive trigger tests ---
