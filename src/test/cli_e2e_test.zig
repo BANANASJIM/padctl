@@ -186,7 +186,11 @@ test "scan matching: all device files parse for vid/pid lookup" {
 
 // MED-3: `padctl config edit` — no mapping files present returns NoMappingFound.
 test "config edit: no mapping found error" {
-    const result = config_edit.run(testing.allocator, null);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const dir = try tmp.dir.realpathAlloc(testing.allocator, ".");
+    defer testing.allocator.free(dir);
+    const result = config_edit.runInDirs(testing.allocator, null, &.{dir});
     try testing.expectError(error.NoMappingFound, result);
 }
 
