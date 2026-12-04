@@ -1,6 +1,7 @@
 # Experimental, untested on hardware. SDL detects it via the generic capability probe; padctl assumes gyro, touchpad and rumble (SDL forces rumble on for these PIDs; wired 0d19 and dongle 0d18 share this layout).
 # Report layout follows SDL's HIDAPI PS5 "alternate" state packet (SDL_hidapi_ps5.c, PS5StatePacketAlt_t):
 # 16-bit sensor timestamp and battery byte at report offset 30; no connect-state byte.
+# SDL drops dongle reports whose sequence byte does not change (pad off); ghost input from the dongle with the pad off is a known limitation.
 [device]
 name = "Nacon Revolution 5 Pro (PS5 mode)"
 vid = 0x3285

@@ -76,8 +76,10 @@ uinput device name: **Sony DualSense** | VID `0x054c` | PID `0x0ce6`
 |--------|------------|
 | `M2` | `BTN_TRIGGER_HAPPY2` |
 | `Paddle2` | `BTN_TRIGGER_HAPPY4` |
-| `Mic` | `BTN_MISC` |
 | `M1` | `BTN_TRIGGER_HAPPY1` |
+| `LT` | `BTN_TL2` |
+| `Mic` | `BTN_MISC` |
+| `RT` | `BTN_TR2` |
 | `Paddle1` | `BTN_TRIGGER_HAPPY3` |
 | `B` | `BTN_EAST` |
 | `LS` | `BTN_THUMBL` |
