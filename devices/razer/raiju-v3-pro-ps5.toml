@@ -1,7 +1,6 @@
 # Experimental, untested on hardware. SDL hardcodes these PIDs (wired and dongle): touchpad only (no sensors, no vibration), alternate report.
 # Report layout follows SDL's HIDAPI PS5 "alternate" state packet (SDL_hidapi_ps5.c, PS5StatePacketAlt_t):
 # 16-bit sensor timestamp and battery byte at report offset 30; no connect-state byte.
-# SDL drops dongle reports whose sequence byte does not change (pad off); ghost input from the dongle with the pad off is a known limitation.
 [device]
 name = "Razer Raiju V3 Pro (PS5 mode)"
 vid = 0x1532
