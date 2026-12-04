@@ -1,0 +1,116 @@
+# Experimental. SInput gamepad protocol (Handheld Legend); layout from SDL HIDAPI SInput
+# driver (SDL_hidapi_sinput.c) and the SINPUT-LIB-HID firmware library. Needs hardware test.
+# One config answers to every PID SDL treats as SInput; the report layout is identical for all.
+#   2e8a:10c6  generic HOJA/SInput fallback PID.
+#   2e8a:10df  Handheld Legend ProGCC in SInput mode.
+#   2e8a:10dd  Handheld Legend GC Ultimate in SInput mode.
+#   2e8a:10e0  Bonziri FireBird; registered to Bonziri/BZL in the raspberrypi/usb-pid list, SDL treats it as SInput.
+#   2e8a:10e5  Void Gaming PS4 FireBird; SDL treats this PID as SInput, whether it enumerates in SInput mode is unconfirmed.
+#   38d2:1014  Void Gaming Genesis; AndGamer VID per SDL, SDL treats this PID as SInput.
+# The report layout is fixed; SDL's feature query only says which buttons exist, so absent
+# ones read as 0. IMU ranges come from that query and are unknown here: raw IMU is parsed,
+# not output. Triggers rest at -32768 on the wire.
+[device]
+name = "SInput Generic Gamepad"
+vid = 0x2e8a
+pid = 0x10c6
+
+[[device.variant]]
+pid = 0x10df
+name = "Handheld Legend ProGCC (SInput)"
+
+[[device.variant]]
+pid = 0x10dd
+name = "Handheld Legend GC Ultimate (SInput)"
+
+[[device.variant]]
+pid = 0x10e0
+name = "Bonziri FireBird (SInput)"
+
+[[device.variant]]
+pid = 0x10e5
+name = "Void Gaming PS4 FireBird (SInput)"
+
+[[device.variant]]
+vid = 0x38d2
+pid = 0x1014
+name = "Void Gaming Genesis (SInput)"
+
+[[device.interface]]
+id = 0
+class = "hid"
+
+[[report]]
+name = "input"
+interface = 0
+size = 64
+
+[report.match]
+offset = 0
+expect = [0x01]
+
+[report.fields]
+left_x  = { offset = 7,  type = "i16le" }
+left_y  = { offset = 9,  type = "i16le" }
+right_x = { offset = 11, type = "i16le" }
+right_y = { offset = 13, type = "i16le" }
+lt      = { offset = 15, type = "i16le", transform = "scale(128, 256)" }
+rt      = { offset = 17, type = "i16le", transform = "scale(128, 256)" }
+accel_x = { offset = 23, type = "i16le" }
+accel_y = { offset = 25, type = "i16le" }
+accel_z = { offset = 27, type = "i16le" }
+gyro_x  = { offset = 29, type = "i16le" }
+gyro_y  = { offset = 31, type = "i16le" }
+gyro_z  = { offset = 33, type = "i16le" }
+
+# bytes 3..5: south east west north, d-pad up down left right | LS RS LB RB LT RT grip1 L R |
+# Start Select Guide Share grip2 L R, touchpad 1 click, touchpad 2 click (unmapped)
+[report.button_group]
+source = { offset = 3, size = 3 }
+map = { A = 0, B = 1, X = 2, Y = 3, DPadUp = 4, DPadDown = 5, DPadLeft = 6, DPadRight = 7, LS = 8, RS = 9, LB = 10, RB = 11, LT = 12, RT = 13, Paddle1 = 14, Paddle2 = 15, Start = 16, Select = 17, Home = 18, Capture = 19, Paddle3 = 20, Paddle4 = 21, TouchPad = 22 }
+
+# Output report 0x03, command 0x01 (haptics), type 2 (ERM): left amplitude, brake, right amplitude, brake
+[commands.rumble]
+interface = 0
+template = "03 01 02 {strong:u8} 00 {weak:u8} 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
+
+[output]
+name = "SInput Generic Gamepad"
+vid = 0x2e8a
+pid = 0x10c6
+
+[output.axes]
+left_x  = { code = "ABS_X",  min = -32768, max = 32767, fuzz = 16, flat = 128 }
+left_y  = { code = "ABS_Y",  min = -32768, max = 32767, fuzz = 16, flat = 128 }
+right_x = { code = "ABS_RX", min = -32768, max = 32767, fuzz = 16, flat = 128 }
+right_y = { code = "ABS_RY", min = -32768, max = 32767, fuzz = 16, flat = 128 }
+lt      = { code = "ABS_Z",  min = 0, max = 255 }
+rt      = { code = "ABS_RZ", min = 0, max = 255 }
+
+[output.buttons]
+A        = "BTN_SOUTH"
+B        = "BTN_EAST"
+X        = "BTN_NORTH"
+Y        = "BTN_WEST"
+LB       = "BTN_TL"
+RB       = "BTN_TR"
+LT       = "BTN_TL2"
+RT       = "BTN_TR2"
+Select   = "BTN_SELECT"
+Start    = "BTN_START"
+Home     = "BTN_MODE"
+Capture  = "BTN_MISC"
+LS       = "BTN_THUMBL"
+RS       = "BTN_THUMBR"
+Paddle1  = "BTN_TRIGGER_HAPPY1"
+Paddle2  = "BTN_TRIGGER_HAPPY2"
+Paddle3  = "BTN_TRIGGER_HAPPY3"
+Paddle4  = "BTN_TRIGGER_HAPPY4"
+TouchPad = "BTN_TOUCH"
+
+[output.dpad]
+type = "buttons"
+
+[output.force_feedback]
+type = "rumble"
+max_effects = 16

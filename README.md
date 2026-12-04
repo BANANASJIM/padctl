@@ -72,6 +72,7 @@ Contributions for any controller are welcome. Most devices need only one TOML fi
 | 8BitDo Pro 2 / Pro 3 | Existing config for 2dc8:6003 (Pro 2 per SDL) covers basic input; extended mode (paddles, gyro) needs reading a feature report, which padctl cannot do yet | Raw reports with paddles and gyro |
 | Razer Wolverine V3 Pro (PC Tournament) | Draft, needs code | Descriptors and raw reports ([#520](https://github.com/BANANASJIM/padctl/issues/520), [#522](https://github.com/BANANASJIM/padctl/issues/522)) |
 | Turtle Beach Rematch, Nacon Revolution 5 Pro, Machenike | Protocol unknown | `lsusb -v`, descriptors, raw reports |
+| SInput gamepads (experimental): Handheld Legend ProGCC (2e8a:10df), GC Ultimate (2e8a:10dd), generic (2e8a:10c6); Bonziri FireBird (2e8a:10e0); AndGAMER PS4 FireBird (2e8a:10e5); Void Gaming Genesis (38d2:1014) | Configs added, experimental, untested on hardware — reports welcome; use `--config devices/handheld-legend/sinput.toml` (one file covers all six PIDs). IMU ranges need a feature-report read padctl cannot do, so gyro is parsed but not output | Hardware test: buttons, triggers, rumble, sticks. [Evidence](https://github.com/libsdl-org/SDL/blob/main/src/joystick/hidapi/SDL_hidapi_sinput.c) |
 | Your controller | n/a | Open an issue with `lsusb -v`, the report descriptor and a capture |
 
 Devices that need stateful handshakes, rolling counters or encryption need a WASM plugin or code. Handhelds are better served by hhd or InputPlumber.
