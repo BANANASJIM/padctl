@@ -90,10 +90,18 @@ pub const ProbeConfig = struct {
     ids: []const i64 = &.{},
 };
 
+/// Identity-only alias of the file's `[device]`: same config, other VID:PID.
+pub const VariantConfig = struct {
+    vid: ?i64 = null,
+    pid: i64,
+    name: ?[]const u8 = null,
+};
+
 pub const DeviceInfo = struct {
     name: []const u8,
     vid: i64,
     pid: i64,
+    variant: []const VariantConfig = &.{},
     interface: []const InterfaceConfig,
     init: ?InitConfig = null,
     probe: ?ProbeConfig = null,
@@ -576,7 +584,46 @@ pub fn interfaceForDeviceIndex(cfg: *const DeviceConfig, dev_idx: usize) ?*const
     return null;
 }
 
+/// Number of identities a config answers to: `[device]` plus each variant.
+pub fn identityCount(cfg: *const DeviceConfig) usize {
+    return 1 + cfg.device.variant.len;
+}
+
+/// Identity 0 is `[device]` itself; identity N is `variant[N - 1]` with the
+/// missing vid/name taken from `[device]`. Everything else is shared.
+pub fn identityAt(cfg: *const DeviceConfig, idx: usize) DeviceConfig {
+    var out = cfg.*;
+    if (idx == 0) return out;
+    const v = cfg.device.variant[idx - 1];
+    out.device.vid = v.vid orelse cfg.device.vid;
+    out.device.pid = v.pid;
+    out.device.name = v.name orelse cfg.device.name;
+    out.device.variant = &.{};
+    return out;
+}
+
+/// First identity answering to vid:pid, null if none does.
+pub fn findIdentity(cfg: *const DeviceConfig, vid: i64, pid: i64) ?usize {
+    for (0..identityCount(cfg)) |i| {
+        const id = identityAt(cfg, i);
+        if (id.device.vid == vid and id.device.pid == pid) return i;
+    }
+    return null;
+}
+
+fn validateVariants(cfg: *const DeviceConfig) !void {
+    for (0..identityCount(cfg)) |i| {
+        const a = identityAt(cfg, i);
+        if (a.device.vid == 0 or a.device.pid == 0) return error.InvalidConfig;
+        for (0..i) |j| {
+            const b = identityAt(cfg, j);
+            if (a.device.vid == b.device.vid and a.device.pid == b.device.pid) return error.InvalidConfig;
+        }
+    }
+}
+
 pub fn validate(cfg: *const DeviceConfig) !void {
+    if (cfg.device.variant.len > 0) try validateVariants(cfg);
     for (cfg.device.interface) |iface| {
         const is_hid = std.mem.eql(u8, iface.class, "hid");
         const is_vendor = std.mem.eql(u8, iface.class, "vendor");
@@ -1085,6 +1132,7 @@ fn lintAllowlistFor(header: []const u8) ?[]const []const u8 {
     if (std.mem.eql(u8, header, "device.init")) return sf(InitConfig);
     if (std.mem.eql(u8, header, "device.probe")) return sf(ProbeConfig);
     if (std.mem.eql(u8, header, "device.interface")) return sf(InterfaceConfig);
+    if (std.mem.eql(u8, header, "device.variant")) return sf(VariantConfig);
 
     if (std.mem.eql(u8, header, "report")) return sf(ReportConfig);
     if (std.mem.eql(u8, header, "report.match")) return sf(MatchConfig);
@@ -4776,4 +4824,99 @@ test "device: report.match validation applies to every array element" {
     try std.testing.expectError(error.InvalidConfig, parseMatchForm(allocator, "match = [{ offset = 0, expect = [0x10] }, { offset = -1, expect = [1] }]\n"));
     try std.testing.expectError(error.InvalidConfig, parseMatchForm(allocator, "match = [{ offset = 0, expect = [0x10] }, { offset = 0, expect = [256] }]\n"));
     try std.testing.expectError(error.InvalidConfig, parseMatchForm(allocator, "match = [{ offset = 0, expect = [0x10] }, { offset = 7, expect = [1, 2] }]\n"));
+}
+
+// --- device variant tests ---
+
+const variant_base =
+    \\[device]
+    \\name = "Base"
+    \\vid = 0x1000
+    \\pid = 0x0001
+    \\
+    \\[[device.variant]]
+    \\pid = 0x0002
+    \\
+    \\[[device.variant]]
+    \\vid = 0x2000
+    \\pid = 0x0003
+    \\name = "Third"
+    \\
+    \\[[device.interface]]
+    \\id = 0
+    \\class = "hid"
+    \\
+    \\[[report]]
+    \\name = "r"
+    \\interface = 0
+    \\size = 8
+;
+
+test "device: variants expand to identities sharing one config" {
+    const parsed = try parseString(std.testing.allocator, variant_base);
+    defer parsed.deinit();
+    const cfg = &parsed.value;
+    try std.testing.expectEqual(@as(usize, 3), identityCount(cfg));
+
+    const base = identityAt(cfg, 0);
+    try std.testing.expectEqual(@as(i64, 1), base.device.pid);
+    try std.testing.expectEqualStrings("Base", base.device.name);
+
+    const second = identityAt(cfg, 1);
+    try std.testing.expectEqual(@as(i64, 0x1000), second.device.vid);
+    try std.testing.expectEqual(@as(i64, 2), second.device.pid);
+    try std.testing.expectEqualStrings("Base", second.device.name);
+    try std.testing.expectEqual(@as(usize, 0), second.device.variant.len);
+    try std.testing.expectEqual(cfg.report.len, second.report.len);
+
+    const third = identityAt(cfg, 2);
+    try std.testing.expectEqual(@as(i64, 0x2000), third.device.vid);
+    try std.testing.expectEqual(@as(i64, 3), third.device.pid);
+    try std.testing.expectEqualStrings("Third", third.device.name);
+
+    try std.testing.expectEqual(@as(?usize, 2), findIdentity(cfg, 0x2000, 3));
+    try std.testing.expectEqual(@as(?usize, null), findIdentity(cfg, 0x1000, 9));
+}
+
+test "device: a config without variants has one identity" {
+    const parsed = try parseString(std.testing.allocator, test_toml);
+    defer parsed.deinit();
+    try std.testing.expectEqual(@as(usize, 1), identityCount(&parsed.value));
+}
+
+test "device: duplicate or zero variant identity is InvalidConfig" {
+    const allocator = std.testing.allocator;
+    const dup_base = try std.mem.replaceOwned(u8, allocator, variant_base, "pid = 0x0002", "pid = 0x0001");
+    defer allocator.free(dup_base);
+    try std.testing.expectError(error.InvalidConfig, parseString(allocator, dup_base));
+
+    const dup_variant = try std.mem.replaceOwned(u8, allocator, variant_base, "vid = 0x2000\npid = 0x0003", "pid = 0x0002");
+    defer allocator.free(dup_variant);
+    try std.testing.expectError(error.InvalidConfig, parseString(allocator, dup_variant));
+
+    const zero = try std.mem.replaceOwned(u8, allocator, variant_base, "pid = 0x0002", "pid = 0");
+    defer allocator.free(zero);
+    try std.testing.expectError(error.InvalidConfig, parseString(allocator, zero));
+}
+
+test "device: variant without pid fails to parse" {
+    const allocator = std.testing.allocator;
+    const src = try std.mem.replaceOwned(u8, allocator, variant_base, "pid = 0x0002", "name = \"x\"");
+    defer allocator.free(src);
+    try std.testing.expect(std.meta.isError(parseString(allocator, src)));
+}
+
+test "device: lintUnknownFields flags an unknown key in [[device.variant]]" {
+    const allocator = std.testing.allocator;
+    const src = try std.mem.replaceOwned(u8, allocator, variant_base, "pid = 0x0002", "pid = 0x0002\ninit = 1");
+    defer allocator.free(src);
+    var findings = try lintUnknownFields(allocator, src);
+    defer findings.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 1), findings.items.len);
+    try std.testing.expectEqualStrings("init", findings.items[0].unknown_key);
+    try std.testing.expectEqualStrings("device.variant", findings.items[0].table);
+
+    var clean = try lintUnknownFields(allocator, variant_base);
+    defer clean.deinit(allocator);
+    try std.testing.expectEqual(@as(usize, 0), clean.items.len);
 }

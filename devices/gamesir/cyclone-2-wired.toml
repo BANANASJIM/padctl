@@ -1,4 +1,4 @@
-# GameSir Cyclone 2, wired XInput mode 3537:1053, vendor stream on interface 1.
+# GameSir Cyclone 2, XInput mode (wired 3537:1053, 2.4G dongle 3537:100b), vendor stream on interface 1.
 # Layout source (pinned commit 947aa648204ebb8b79ad69907b1d4ba125f0cfbb):
 # https://github.com/broroeror/gamesir-linux-tools/blob/947aa648204ebb8b79ad69907b1d4ba125f0cfbb/vendors/gamesir/enhanced.py
 #   parse_enhanced (lines 36-92) for the 0x12 report, _heartbeat (lines 95-101) for `0f f2`.
@@ -18,6 +18,10 @@ vid = 0x3537
 pid = 0x1053
 # xpad also binds interface 0 in this mode and would duplicate the pad.
 block_kernel_drivers = ["xpad"]
+
+[[device.variant]]
+pid = 0x100b
+name = "GameSir Cyclone 2 (2.4G dongle)"
 
 [[device.interface]]
 id = 1

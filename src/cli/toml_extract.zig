@@ -113,6 +113,95 @@ pub fn extractDeviceVidPid(allocator: std.mem.Allocator, content: []const u8) !?
     return DeviceInfo{ .vid = vid.?, .pid = pid.?, .block_kernel_drivers = block_drivers };
 }
 
+pub const Identity = struct {
+    vid: u16,
+    pid: u16,
+    /// Variant name, slicing into the scanned content; null for `[device]` and unnamed variants.
+    variant_name: ?[]const u8 = null,
+    is_variant: bool = false,
+};
+
+fn unquote(val: []const u8) []const u8 {
+    return std.mem.trim(u8, val, " \t\"'");
+}
+
+/// Every VID:PID a device TOML answers to: `[device]` first, then each
+/// `[[device.variant]]` (a missing vid defaults to `[device]`'s). Empty when
+/// `[device]` has no vid/pid. Caller frees the slice; names borrow `content`.
+pub fn extractIdentities(allocator: std.mem.Allocator, content: []const u8) ![]Identity {
+    var out: std.ArrayList(Identity) = .{};
+    errdefer out.deinit(allocator);
+
+    const Section = enum { other, device, variant };
+    var section: Section = .other;
+    var base_vid: ?u16 = null;
+    var base_pid: ?u16 = null;
+    var cur_vid: ?u16 = null;
+    var cur_pid: ?u16 = null;
+    var cur_name: ?[]const u8 = null;
+    var variants: std.ArrayList(Identity) = .{};
+    defer variants.deinit(allocator);
+    var vid_set: std.ArrayList(bool) = .{};
+    defer vid_set.deinit(allocator);
+
+    var lines = std.mem.splitScalar(u8, content, '\n');
+    var pending = false;
+    var cur_has_vid = false;
+    while (true) {
+        const maybe = lines.next();
+        const trimmed = if (maybe) |line| std.mem.trim(u8, line, " \t\r") else "[";
+        if (trimmed.len > 0 and trimmed[0] == '[') {
+            if (pending) {
+                if (cur_pid) |pid| {
+                    try variants.append(allocator, .{ .vid = cur_vid orelse 0, .pid = pid, .variant_name = cur_name, .is_variant = true });
+                    try vid_set.append(allocator, cur_has_vid);
+                }
+            }
+            pending = false;
+            if (maybe == null) break;
+            if (std.mem.startsWith(u8, trimmed, "[device]")) {
+                section = .device;
+            } else if (std.mem.startsWith(u8, trimmed, "[[device.variant]]")) {
+                section = .variant;
+                pending = true;
+                cur_vid = null;
+                cur_pid = null;
+                cur_name = null;
+                cur_has_vid = false;
+            } else {
+                section = .other;
+            }
+            continue;
+        }
+        if (section == .other) continue;
+        const eq = std.mem.indexOfScalar(u8, trimmed, '=') orelse continue;
+        const val = std.mem.trim(u8, beforeHash(trimmed[eq + 1 ..]), " \t");
+        if (isFieldKey(trimmed, "vid")) {
+            const v = parseHexOrDec(u16, val) catch continue;
+            if (section == .device) base_vid = v else {
+                cur_vid = v;
+                cur_has_vid = true;
+            }
+        } else if (isFieldKey(trimmed, "pid")) {
+            const v = parseHexOrDec(u16, val) catch continue;
+            if (section == .device) base_pid = v else cur_pid = v;
+        } else if (section == .variant and isFieldKey(trimmed, "name")) {
+            // Names may contain '#', so strip quotes without cutting at a comment.
+            cur_name = unquote(trimmed[eq + 1 ..]);
+        }
+    }
+
+    const bv = base_vid orelse return out.toOwnedSlice(allocator);
+    const bp = base_pid orelse return out.toOwnedSlice(allocator);
+    try out.append(allocator, .{ .vid = bv, .pid = bp });
+    for (variants.items, vid_set.items) |v, has_vid| {
+        var id = v;
+        if (!has_vid) id.vid = bv;
+        try out.append(allocator, id);
+    }
+    return out.toOwnedSlice(allocator);
+}
+
 // --- tests ---
 
 test "extractDeviceVidPid: basic [device] section" {
@@ -202,4 +291,28 @@ test "extractDeviceVidPid: tolerates inline comments" {
     try std.testing.expectEqual(@as(u16, 0x5678), result.?.pid);
     try std.testing.expectEqual(@as(usize, 1), result.?.block_kernel_drivers.len);
     try std.testing.expectEqualStrings("xpad", result.?.block_kernel_drivers[0]);
+}
+
+test "extractIdentities: variants default vid and carry names" {
+    const toml =
+        "[device]\nname = \"Base\"\nvid = 0x1000\npid = 0x0001\n\n" ++
+        "[[device.variant]]\npid = 0x0002\nname = \"Dongle\"\n\n" ++
+        "[[device.variant]]\nvid = 0x2000\npid = 0x0003\n\n" ++
+        "[[device.interface]]\nid = 0\n";
+    const ids = try extractIdentities(std.testing.allocator, toml);
+    defer std.testing.allocator.free(ids);
+    try std.testing.expectEqual(@as(usize, 3), ids.len);
+    try std.testing.expectEqual(@as(u16, 0x1000), ids[0].vid);
+    try std.testing.expect(!ids[0].is_variant);
+    try std.testing.expectEqual(@as(u16, 0x1000), ids[1].vid);
+    try std.testing.expectEqual(@as(u16, 2), ids[1].pid);
+    try std.testing.expectEqualStrings("Dongle", ids[1].variant_name.?);
+    try std.testing.expectEqual(@as(u16, 0x2000), ids[2].vid);
+    try std.testing.expect(ids[2].variant_name == null);
+}
+
+test "extractIdentities: no [device] vid/pid yields nothing" {
+    const ids = try extractIdentities(std.testing.allocator, "[device]\nname = \"x\"\n[[device.variant]]\npid = 5\n");
+    defer std.testing.allocator.free(ids);
+    try std.testing.expectEqual(@as(usize, 0), ids.len);
 }

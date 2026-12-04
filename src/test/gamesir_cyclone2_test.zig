@@ -4,7 +4,7 @@ const device = @import("../config/device.zig");
 const Interpreter = @import("../core/interpreter.zig").Interpreter;
 const state = @import("../core/state.zig");
 
-const paths = [_][]const u8{ "devices/gamesir/cyclone-2-wired.toml", "devices/gamesir/cyclone-2-dongle.toml" };
+const paths = [_][]const u8{"devices/gamesir/cyclone-2-wired.toml"};
 const pids = [_]i64{ 0x1053, 0x100b };
 const iface = 1;
 
@@ -23,15 +23,19 @@ fn neutralPacket() [64]u8 {
 }
 
 test "Cyclone 2: keepalive, identity and interface" {
-    for (paths, pids) |path, pid| {
-        const parsed = try device.parseFile(testing.allocator, path);
-        defer parsed.deinit();
-        const init = parsed.value.device.init.?;
-        try testing.expectEqualStrings("0ff2", init.keepalive.?);
-        try testing.expectEqual(@as(?i64, 500), init.keepalive_interval_ms);
-        try testing.expectEqual(@as(?i64, iface), init.interface);
-        try testing.expect(init.commands == null);
-        try testing.expectEqual(pid, parsed.value.device.pid);
+    const parsed = try device.parseFile(testing.allocator, paths[0]);
+    defer parsed.deinit();
+    const init = parsed.value.device.init.?;
+    try testing.expectEqualStrings("0ff2", init.keepalive.?);
+    try testing.expectEqual(@as(?i64, 500), init.keepalive_interval_ms);
+    try testing.expectEqual(@as(?i64, iface), init.interface);
+    try testing.expect(init.commands == null);
+    try testing.expectEqual(pids.len, device.identityCount(&parsed.value));
+    for (pids, 0..) |pid, i| {
+        const id = device.identityAt(&parsed.value, i);
+        try testing.expectEqual(pid, id.device.pid);
+        try testing.expectEqual(@as(i64, 0x3537), id.device.vid);
+        try testing.expectEqual(@as(?usize, i), device.findIdentity(&parsed.value, 0x3537, pid));
     }
 }
 

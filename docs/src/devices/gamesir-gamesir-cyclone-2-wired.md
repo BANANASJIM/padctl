@@ -1,6 +1,9 @@
 # GameSir Cyclone 2 (wired)
 
-**VID:PID** `0x3537:0x1053`
+| VID:PID | Name |
+|---------|------|
+| `0x3537:0x1053` | GameSir Cyclone 2 (wired) |
+| `0x3537:0x100b` | GameSir Cyclone 2 (2.4G dongle) |
 
 **Vendor** gamesir
 

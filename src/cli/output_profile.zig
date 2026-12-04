@@ -255,55 +255,58 @@ fn buildCatalog(allocator: std.mem.Allocator, device_dirs: []const []const u8) !
                 continue;
             };
             defer parsed.deinit();
-            const canonical_device = parsed.value.device.name;
-            const vid = parsed.value.device.vid;
-            const pid = parsed.value.device.pid;
-            if (catalog.hasIdentity(vid, pid)) continue;
+            for (0..device_config.identityCount(&parsed.value)) |id_idx| {
+                const identity = device_config.identityAt(&parsed.value, id_idx);
+                const canonical_device = identity.device.name;
+                const vid = identity.device.vid;
+                const pid = identity.device.pid;
+                if (catalog.hasIdentity(vid, pid)) continue;
 
-            const owned_name = try allocator.dupe(u8, canonical_device);
-            catalog.device_names.append(allocator, owned_name) catch |err| {
-                allocator.free(owned_name);
-                return err;
-            };
-            try catalog.device_ids.append(allocator, .{ .vid = vid, .pid = pid });
+                const owned_name = try allocator.dupe(u8, canonical_device);
+                catalog.device_names.append(allocator, owned_name) catch |err| {
+                    allocator.free(owned_name);
+                    return err;
+                };
+                try catalog.device_ids.append(allocator, .{ .vid = vid, .pid = pid });
 
-            var profile_names: std.ArrayList([]u8) = .{};
-            defer {
-                for (profile_names.items) |name| allocator.free(name);
-                profile_names.deinit(allocator);
-            }
-            if (parsed.value.output) |out| {
-                if (out.default_profile) |default_profile| {
-                    const owned_profile = try allocator.dupe(u8, default_profile);
-                    profile_names.append(allocator, owned_profile) catch |err| {
-                        allocator.free(owned_profile);
-                        return err;
-                    };
+                var profile_names: std.ArrayList([]u8) = .{};
+                defer {
+                    for (profile_names.items) |name| allocator.free(name);
+                    profile_names.deinit(allocator);
                 }
-                if (out.profiles) |profiles| {
-                    var it = profiles.map.iterator();
-                    while (it.next()) |entry| {
-                        const name = entry.key_ptr.*;
-                        var duplicate = false;
-                        for (profile_names.items) |existing| {
-                            if (std.mem.eql(u8, existing, name)) {
-                                duplicate = true;
-                                break;
+                if (parsed.value.output) |out| {
+                    if (out.default_profile) |default_profile| {
+                        const owned_profile = try allocator.dupe(u8, default_profile);
+                        profile_names.append(allocator, owned_profile) catch |err| {
+                            allocator.free(owned_profile);
+                            return err;
+                        };
+                    }
+                    if (out.profiles) |profiles| {
+                        var it = profiles.map.iterator();
+                        while (it.next()) |entry| {
+                            const name = entry.key_ptr.*;
+                            var duplicate = false;
+                            for (profile_names.items) |existing| {
+                                if (std.mem.eql(u8, existing, name)) {
+                                    duplicate = true;
+                                    break;
+                                }
                             }
-                        }
-                        if (!duplicate) {
-                            const owned_profile = try allocator.dupe(u8, name);
-                            profile_names.append(allocator, owned_profile) catch |err| {
-                                allocator.free(owned_profile);
-                                return err;
-                            };
+                            if (!duplicate) {
+                                const owned_profile = try allocator.dupe(u8, name);
+                                profile_names.append(allocator, owned_profile) catch |err| {
+                                    allocator.free(owned_profile);
+                                    return err;
+                                };
+                            }
                         }
                     }
                 }
-            }
-            std.mem.sort([]u8, profile_names.items, {}, lessString);
-            for (profile_names.items) |profile_name| {
-                try addProfile(allocator, &catalog, config_path, canonical_device, profile_name);
+                std.mem.sort([]u8, profile_names.items, {}, lessString);
+                for (profile_names.items) |profile_name| {
+                    try addProfile(allocator, &catalog, config_path, canonical_device, profile_name);
+                }
             }
         }
     }

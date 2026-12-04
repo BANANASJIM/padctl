@@ -849,7 +849,8 @@ fn extractVidPid(allocator: std.mem.Allocator, path: []const u8, entries: *std.A
     defer allocator.free(content);
 
     const dev = (try toml_extract.extractDeviceVidPid(allocator, content)) orelse return;
-    errdefer toml_extract.freeDeviceInfo(allocator, dev);
+    var dev_owned = true;
+    errdefer if (dev_owned) toml_extract.freeDeviceInfo(allocator, dev);
 
     var name_buf: [256]u8 = undefined;
     var name: []const u8 = std.fs.path.stem(path);
@@ -905,6 +906,46 @@ fn extractVidPid(allocator: std.mem.Allocator, path: []const u8, entries: *std.A
         .clone_vid_pid = clone_vid_pid,
         .needs_libusb = needs_libusb,
     });
+    dev_owned = false;
+
+    // Variants share the file's drivers and flags; each gets its own rule.
+    const ids = try toml_extract.extractIdentities(allocator, content);
+    defer allocator.free(ids);
+    for (ids) |id| {
+        if (!id.is_variant) continue;
+        const drivers = try dupeStrings(allocator, dev.block_kernel_drivers);
+        errdefer freeStrings(allocator, drivers);
+        const entry_name = try allocator.dupe(u8, id.variant_name orelse name);
+        errdefer allocator.free(entry_name);
+        try entries.append(allocator, .{
+            .name = entry_name,
+            .vid = id.vid,
+            .pid = id.pid,
+            .block_kernel_drivers = drivers,
+            .clone_vid_pid = clone_vid_pid,
+            .needs_libusb = needs_libusb,
+        });
+    }
+}
+
+fn dupeStrings(allocator: std.mem.Allocator, src: []const []const u8) ![]const []const u8 {
+    if (src.len == 0) return &.{};
+    const out = try allocator.alloc([]const u8, src.len);
+    var n: usize = 0;
+    errdefer {
+        for (out[0..n]) |d| allocator.free(d);
+        allocator.free(out);
+    }
+    for (src) |d| {
+        out[n] = try allocator.dupe(u8, d);
+        n += 1;
+    }
+    return out;
+}
+
+fn freeStrings(allocator: std.mem.Allocator, list: []const []const u8) void {
+    for (list) |d| allocator.free(d);
+    if (list.len > 0) allocator.free(list);
 }
 
 fn parseHexOrDec(comptime T: type, s: []const u8) !T {

@@ -292,10 +292,12 @@ fn layoutMatches(allocator: std.mem.Allocator, path: []const u8, layout: *const 
 fn tomlMatchesVidPid(allocator: std.mem.Allocator, path: []const u8, vid: u16, pid: u16, iface_id: ?u8) !??bool {
     const content = try std.fs.cwd().readFileAlloc(allocator, path, 256 * 1024);
     defer allocator.free(content);
-    const info = (try toml_extract.extractDeviceVidPid(allocator, content)) orelse return null;
-    toml_extract.freeDeviceInfo(allocator, info);
-    if (info.vid != vid or info.pid != pid) return null;
-    return matchInterfaceId(content, iface_id);
+    const ids = try toml_extract.extractIdentities(allocator, content);
+    defer allocator.free(ids);
+    for (ids) |id| {
+        if (id.vid == vid and id.pid == pid) return matchInterfaceId(content, iface_id);
+    }
+    return null;
 }
 
 /// First `id = <n>` value in one [[device.interface]] section body.
