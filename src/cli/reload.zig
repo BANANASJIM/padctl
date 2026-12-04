@@ -1,5 +1,6 @@
 const std = @import("std");
 const socket_client = @import("socket_client.zig");
+const exec = @import("exec.zig");
 
 /// Resolve PID: explicit arg → /run/padctl.pid → pgrep -x padctl
 fn resolvePid(allocator: std.mem.Allocator, explicit: ?[]const u8) !std.posix.pid_t {
@@ -24,13 +25,9 @@ fn readPidFile(allocator: std.mem.Allocator, path: []const u8) !std.posix.pid_t 
 }
 
 fn pgrepPadctl(allocator: std.mem.Allocator) !std.posix.pid_t {
-    const result = try std.process.Child.run(.{
-        .allocator = allocator,
-        .argv = &.{ "pgrep", "-x", "padctl" },
-    });
-    defer allocator.free(result.stdout);
-    defer allocator.free(result.stderr);
-    if (result.term != .Exited or result.term.Exited != 0) return error.ProcessNotFound;
+    const result = try exec.run(allocator, &.{ "pgrep", "-x", "padctl" }, .{ .capture = true });
+    defer result.deinit(allocator);
+    if (!result.exitedZero()) return error.ProcessNotFound;
     const trimmed = std.mem.trim(u8, result.stdout, &std.ascii.whitespace);
     // pgrep may return multiple lines; take first
     const line = std.mem.sliceTo(trimmed, '\n');

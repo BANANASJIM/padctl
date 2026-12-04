@@ -1,6 +1,7 @@
 const std = @import("std");
 const posix = std.posix;
 const paths = @import("../../config/paths.zig");
+const exec = @import("../exec.zig");
 
 fn resolveEditor(allocator: std.mem.Allocator) ![]const u8 {
     if (posix.getenv("VISUAL")) |v| return allocator.dupe(u8, v);
@@ -8,10 +9,7 @@ fn resolveEditor(allocator: std.mem.Allocator) ![]const u8 {
     return allocator.dupe(u8, "vi");
 }
 
-fn resolveMappingPath(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
-    const dirs = try paths.resolveMappingConfigDirs(allocator);
-    defer paths.freeConfigDirs(allocator, dirs);
-
+fn resolveMappingPath(allocator: std.mem.Allocator, name: []const u8, dirs: []const []const u8) ![]u8 {
     const filename = if (std.mem.endsWith(u8, name, ".toml"))
         try allocator.dupe(u8, name)
     else
@@ -24,13 +22,15 @@ fn resolveMappingPath(allocator: std.mem.Allocator, name: []const u8) ![]u8 {
 }
 
 pub fn run(allocator: std.mem.Allocator, name: ?[]const u8) !void {
-    const target: []const u8 = if (name) |n|
-        try resolveMappingPath(allocator, n)
-    else blk: {
-        // List mappings and prompt
-        const dirs = try paths.resolveMappingConfigDirs(allocator);
-        defer paths.freeConfigDirs(allocator, dirs);
+    const dirs = try paths.resolveMappingConfigDirs(allocator);
+    defer paths.freeConfigDirs(allocator, dirs);
+    return runInDirs(allocator, name, dirs);
+}
 
+pub fn runInDirs(allocator: std.mem.Allocator, name: ?[]const u8, dirs: []const []const u8) !void {
+    const target: []const u8 = if (name) |n|
+        try resolveMappingPath(allocator, n, dirs)
+    else blk: {
         var found: ?[]u8 = null;
         outer: for (dirs) |dir| {
             var d = if (std.fs.path.isAbsolute(dir))
@@ -58,22 +58,13 @@ pub fn run(allocator: std.mem.Allocator, name: ?[]const u8) !void {
     const editor = try resolveEditor(allocator);
     defer allocator.free(editor);
 
-    var child = std.process.Child.init(&.{ editor, target }, allocator);
-    child.stdin_behavior = .Inherit;
-    child.stdout_behavior = .Inherit;
-    child.stderr_behavior = .Inherit;
-    const term = try child.spawnAndWait();
-    _ = term;
+    (try exec.run(allocator, &.{ editor, target }, .{ .stdin = .Inherit })).deinit(allocator);
 
     // Validate after edit
-    const result = std.process.Child.run(.{
-        .allocator = allocator,
-        .argv = &.{ "/proc/self/exe", "--validate", target },
-    }) catch null;
+    const result = exec.run(allocator, &.{ "/proc/self/exe", "--validate", target }, .{ .capture = true }) catch null;
     if (result) |res| {
-        defer allocator.free(res.stdout);
-        defer allocator.free(res.stderr);
-        if (res.term == .Exited and res.term.Exited != 0) {
+        defer res.deinit(allocator);
+        if (!res.exitedZero()) {
             _ = posix.write(posix.STDERR_FILENO, "Validation errors:\n") catch 0;
             _ = posix.write(posix.STDERR_FILENO, res.stderr) catch 0;
         } else {
@@ -96,10 +87,7 @@ test "edit: resolveEditor falls back to vi" {
 test "edit: resolveMappingPath appends .toml when missing" {
     const allocator = std.testing.allocator;
     // If no matching file exists, returns user-layer path
-    const p = resolveMappingPath(allocator, "nonexistent_mapping_xyz") catch {
-        // resolving a path that doesn't exist may fail on allocation only; not a test failure
-        return;
-    };
+    const p = try resolveMappingPath(allocator, "nonexistent_mapping_xyz", &.{"/nonexistent-padctl-dir"});
     defer allocator.free(p);
     try std.testing.expect(std.mem.endsWith(u8, p, ".toml"));
 }

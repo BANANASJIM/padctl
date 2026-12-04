@@ -1,5 +1,6 @@
 const std = @import("std");
 const padctl_log = @import("log.zig");
+const exec = @import("cli/exec.zig");
 
 pub const std_options: std.Options = .{
     .log_level = .debug,
@@ -1915,26 +1916,11 @@ fn copyFileBestEffort(src: []const u8, dst: []const u8) !void {
 }
 
 fn runSudoCopy(allocator: std.mem.Allocator, src: []const u8, dst: []const u8, err_writer: anytype) bool {
-    const argv = [_][]const u8{ "sudo", "cp", src, dst };
-    var child = std.process.Child.init(&argv, allocator);
-    child.stdin_behavior = .Inherit;
-    child.stdout_behavior = .Inherit;
-    child.stderr_behavior = .Inherit;
-    child.spawn() catch {
+    const result = exec.run(allocator, &.{ "sudo", "cp", src, dst }, .{ .stdin = .Inherit }) catch {
         err_writer.writeAll("error: failed to run sudo cp\n") catch {};
         return false;
     };
-    const result = child.wait() catch {
-        err_writer.writeAll("error: sudo cp failed\n") catch {};
-        return false;
-    };
-    // child.wait() returns a tagged union — accessing .Exited directly
-    // panics in safe builds if the process was killed by a signal.
-    const ok = switch (result) {
-        .Exited => |code| code == 0,
-        else => false,
-    };
-    if (!ok) {
+    if (!result.exitedZero()) {
         err_writer.writeAll("error: sudo cp returned non-zero\n") catch {};
         return false;
     }
@@ -1942,20 +1928,11 @@ fn runSudoCopy(allocator: std.mem.Allocator, src: []const u8, dst: []const u8, e
 }
 
 fn runSudoMkdir(allocator: std.mem.Allocator, dir: []const u8, err_writer: anytype) bool {
-    const argv = [_][]const u8{ "sudo", "mkdir", "-p", dir };
-    var child = std.process.Child.init(&argv, allocator);
-    child.stdin_behavior = .Inherit;
-    child.stdout_behavior = .Inherit;
-    child.stderr_behavior = .Inherit;
-    child.spawn() catch return false;
-    const result = child.wait() catch {
+    const result = exec.run(allocator, &.{ "sudo", "mkdir", "-p", dir }, .{ .stdin = .Inherit }) catch {
         err_writer.writeAll("error: sudo mkdir failed\n") catch {};
         return false;
     };
-    return switch (result) {
-        .Exited => |code| code == 0,
-        else => false,
-    };
+    return result.exitedZero();
 }
 
 /// Create a unique, exclusive temp directory owned by the current user.

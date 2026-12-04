@@ -2,6 +2,7 @@ const std = @import("std");
 const paths = @import("../config/paths.zig");
 const user_config_mod = @import("../config/user_config.zig");
 const socket_client = @import("socket_client.zig");
+const exec = @import("exec.zig");
 
 const DAEMON_FLUSH_TIMEOUT_MS = 500;
 
@@ -172,16 +173,8 @@ fn isSafePadctlLogPath(path: []const u8) bool {
 
 fn sudoRm(path: []const u8) bool {
     if (!isSafePadctlLogPath(path)) return false;
-    var child = std.process.Child.init(&.{ "sudo", "rm", "-f", path }, std.heap.page_allocator);
-    child.stdin_behavior = .Inherit;
-    child.stdout_behavior = .Inherit;
-    child.stderr_behavior = .Inherit;
-    child.spawn() catch return false;
-    const result = child.wait() catch return false;
-    return switch (result) {
-        .Exited => |code| code == 0,
-        else => false,
-    };
+    const result = exec.run(std.heap.page_allocator, &.{ "sudo", "rm", "-f", path }, .{ .stdin = .Inherit }) catch return false;
+    return result.exitedZero();
 }
 
 /// Aggregate LogStats across two directories.
