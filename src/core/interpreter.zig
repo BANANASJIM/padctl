@@ -307,7 +307,7 @@ pub const CompiledChecksum = struct {
 
 pub const MAX_FIELDS = 32;
 const MAX_BUTTONS = 32;
-const MAX_REPORTS = 8;
+pub const MAX_REPORTS = 8;
 
 pub const CompiledField = struct {
     tag: FieldTag,
@@ -348,8 +348,14 @@ pub const NoMatch = union(enum) {
     bad_checksum: *const ReportConfig,
 };
 
+pub const CompiledSequence = struct {
+    offset: usize,
+    size: usize,
+};
+
 pub const CompiledReport = struct {
     src: *const ReportConfig,
+    sequence: ?CompiledSequence = null,
     checksum: ?CompiledChecksum,
     fields: [MAX_FIELDS]CompiledField,
     field_count: u8,
@@ -364,6 +370,12 @@ fn compileReport(report: *const ReportConfig) CompiledReport {
         .field_count = 0,
         .button_group = null,
     };
+
+    if (report.sequence) |sq| {
+        if (sq.offset >= 0 and sq.size >= 1 and sq.size <= 8) {
+            cr.sequence = .{ .offset = @intCast(sq.offset), .size = @intCast(sq.size) };
+        }
+    }
 
     if (report.checksum) |cs| {
         if (std.meta.stringToEnum(ChecksumAlgo, cs.algo)) |algo| {
@@ -484,6 +496,8 @@ pub const Interpreter = struct {
         return self;
     }
 
+    /// Pure: no I/O and no state between calls. Stale-report filtering is done
+    /// by the caller through `core/sequence_gate.zig`.
     pub fn processReport(
         self: *const Interpreter,
         interface_id: u8,
@@ -517,6 +531,11 @@ pub const Interpreter = struct {
             verifyChecksumCompiled(cr, raw) catch return .{ .bad_checksum = cr.src };
         }
         return if (first) |f| .{ .no_bytes_match = f } else null;
+    }
+
+    /// Position of `cr` (a pointer returned by `matchReport`) in compile order.
+    pub fn reportIndex(self: *const Interpreter, cr: *const CompiledReport) usize {
+        return (@intFromPtr(cr) - @intFromPtr(&self.compiled[0])) / @sizeOf(CompiledReport);
     }
 
     pub fn matchReport(self: *const Interpreter, interface_id: u8, raw: []const u8) ?*const CompiledReport {
@@ -2219,4 +2238,34 @@ test "interpreter: explainNoMatch names the real cause" {
     const bad_sum = [_]u8{ 0xAA, 0x01, 0x02, 0x03, 0x00, 0x00 };
     try testing.expectEqualStrings("r", interp.explainNoMatch(0, &bad_sum).?.bad_checksum.name);
     try testing.expect(interp.explainNoMatch(1, &other) == null);
+}
+
+test "interpreter: processReport is pure; repeated identical reports give identical deltas" {
+    const allocator = testing.allocator;
+    const parsed = try device.parseString(allocator,
+        \\[device]
+        \\name = "T"
+        \\vid = 1
+        \\pid = 2
+        \\[[device.interface]]
+        \\id = 0
+        \\class = "hid"
+        \\[[report]]
+        \\name = "r"
+        \\interface = 0
+        \\size = 4
+        \\sequence = { offset = 3, size = 1 }
+        \\[report.fields]
+        \\left_x = { offset = 1, type = "u8" }
+    );
+    defer parsed.deinit();
+    const interp = Interpreter.init(&parsed.value);
+    const cr = interp.matchReport(0, &[_]u8{ 0, 0, 0, 0 }).?;
+    try testing.expectEqual(@as(usize, 3), cr.sequence.?.offset);
+    try testing.expectEqual(@as(usize, 0), interp.reportIndex(cr));
+    const raw = [_]u8{ 0, 7, 0, 5 };
+    const a = (try interp.processReport(0, &raw)).?;
+    const b = (try interp.processReport(0, &raw)).?;
+    try testing.expectEqual(a.ax, b.ax);
+    try testing.expectEqual(@as(?i16, a.ax), (try interp.processReport(0, &raw)).?.ax);
 }

@@ -34,6 +34,7 @@ const RumbleWriter = rumble_writer_mod.RumbleWriter;
 const rumble_log = std.log.scoped(.rumble);
 const input_trace = @import("diagnostics/input_trace.zig");
 const report_watch = @import("core/report_watch.zig");
+const sequence_gate = @import("core/sequence_gate.zig");
 const hexBytes = @import("diagnostics/hex_bytes.zig").hex;
 const flight_recorder = @import("diagnostics/flight_recorder.zig");
 const socket_client = @import("cli/socket_client.zig");
@@ -459,6 +460,7 @@ pub const EventLoop = struct {
     fd_count: usize,
     device_count: usize,
     report_watch: [MAX_DEVICE_INTERFACES]report_watch.ReportWatch = [_]report_watch.ReportWatch{.{}} ** MAX_DEVICE_INTERFACES,
+    sequence_gate: sequence_gate.SequenceGate = .{},
     signal_fd: posix.fd_t,
     stop_r: posix.fd_t,
     stop_w: posix.fd_t,
@@ -634,6 +636,20 @@ pub const EventLoop = struct {
             self.pollfds[self.device_base + i] = dev.pollfd();
         }
         self.report_watch = [_]report_watch.ReportWatch{.{}} ** MAX_DEVICE_INTERFACES;
+        self.sequence_gate.reset();
+    }
+
+    /// `.fresh` for reports without a `sequence` key.
+    fn gateSequence(
+        self: *EventLoop,
+        interp: *const Interpreter,
+        cr: *const interpreter_mod.CompiledReport,
+        raw: []const u8,
+        now: i128,
+    ) sequence_gate.Verdict {
+        const sq = cr.sequence orelse return .fresh;
+        if (sq.offset + sq.size > raw.len) return .fresh;
+        return self.sequence_gate.observe(interp.reportIndex(cr), raw[sq.offset..][0..sq.size], now);
     }
 
     pub fn addUinputFf(self: *EventLoop, fd: posix.fd_t) !void {
@@ -1032,13 +1048,19 @@ pub const EventLoop = struct {
                         if (ctx.interpreter.matchReport(interface_id, buf[0..n])) |cr| {
                             if (buf[0..n].len >= @as(usize, @intCast(cr.src.size))) {
                                 interpreter_mod.verifyChecksumCompiled(cr, buf[0..n]) catch continue;
-                                generic.extractGenericFields(gs, buf[0..n]);
+                                const verdict = self.gateSequence(ctx.interpreter, cr, buf[0..n], now);
+                                if (verdict == .drop) continue;
+                                if (verdict == .release) {
+                                    @memset(gs.values[0..gs.count], 0);
+                                } else {
+                                    generic.extractGenericFields(gs, buf[0..n]);
+                                }
                                 if (ctx.generic_output) |go| go.emitGeneric(gs) catch {};
                             }
                         }
                     } else {
                         // Gamepad path
-                        const maybe_delta: ?GamepadStateDelta = blk: {
+                        var maybe_delta: ?GamepadStateDelta = blk: {
                             if (ctx.wasm_plugin) |wp| {
                                 if (ctx.wasm_override_report) {
                                     var out_buf: [64]u8 = undefined;
@@ -1058,6 +1080,16 @@ pub const EventLoop = struct {
                                     const reason = ctx.interpreter.explainNoMatch(interface_id, buf[0..n]) orelse
                                         interpreter_mod.NoMatch{ .no_bytes_match = expected };
                                     logUnmatchedReports(ctx.device_tag, interface_id, reason, &self.report_watch[i]);
+                                }
+                            }
+                            // Stale reports matched; only the delta is withheld.
+                            if (maybe_delta != null) {
+                                if (ctx.interpreter.matchReport(interface_id, buf[0..n])) |cr| {
+                                    maybe_delta = switch (self.gateSequence(ctx.interpreter, cr, buf[0..n], now)) {
+                                        .fresh => maybe_delta,
+                                        .drop => null,
+                                        .release => sequence_gate.neutralDelta(),
+                                    };
                                 }
                             }
                         }
@@ -2133,6 +2165,115 @@ test "event_loop: reports that never match a [[report]] are flagged once" {
     var replacement = [_]DeviceIO{dev};
     try loop.rebindDevices(&replacement);
     try testing.expect(!loop.report_watch[0].warned);
+}
+
+const sequence_toml =
+    \\[device]
+    \\name = "T"
+    \\vid = 1
+    \\pid = 2
+    \\[[device.interface]]
+    \\id = 0
+    \\class = "hid"
+    \\[[report]]
+    \\name = "r"
+    \\interface = 0
+    \\size = 3
+    \\sequence = { offset = 1, size = 1 }
+    \\[report.match]
+    \\offset = 0
+    \\expect = [0x01]
+    \\[report.button_group]
+    \\source = { offset = 2, size = 1 }
+    \\map = { A = 0 }
+;
+
+fn runSequenceFrames(frames: []const []const u8, release_after_ns: ?i128, out: *MockOutput) !EventLoop {
+    const allocator = testing.allocator;
+    var loop = try EventLoop.initManaged();
+    errdefer loop.deinit();
+    if (release_after_ns) |r| loop.sequence_gate.release_after_ns = r;
+
+    var mock = try MockDeviceIO.init(allocator, frames);
+    defer mock.deinit();
+    const dev = mock.deviceIO();
+    try loop.addDevice(dev);
+
+    const parsed = try device_mod.parseString(allocator, sequence_toml);
+    defer parsed.deinit();
+    const interp = Interpreter.init(&parsed.value);
+
+    try mock.signal();
+
+    const RunCtx = struct {
+        loop: *EventLoop,
+        elc: EventLoopContext,
+    };
+    var devs = [_]DeviceIO{dev};
+    var ctx = RunCtx{
+        .loop = &loop,
+        .elc = .{ .devices = &devs, .interpreter = &interp, .output = out.outputDevice(), .poll_timeout_ms = 100 },
+    };
+    const T = struct {
+        fn run(c: *RunCtx) !void {
+            try c.loop.run(c.elc);
+        }
+    };
+    const thread = try std.Thread.spawn(.{}, T.run, .{&ctx});
+    std.Thread.sleep(20 * std.time.ns_per_ms);
+    loop.stop();
+    thread.join();
+    return loop;
+}
+
+test "event_loop: stale frames with changed button bytes never reach the output" {
+    var out = MockOutput.init(testing.allocator);
+    defer out.deinit();
+    // baseline (dropped), fresh A down, then the dongle replays seq 2 with other buttons.
+    const frames = [_][]const u8{
+        &.{ 0x01, 0x01, 0x00 },
+        &.{ 0x01, 0x02, 0x01 },
+        &.{ 0x01, 0x02, 0x00 },
+        &.{ 0x01, 0x02, 0x00 },
+    };
+    var loop = try runSequenceFrames(&frames, null, &out);
+    defer loop.deinit();
+    try testing.expectEqual(@as(usize, 1), out.diffs.items.len);
+    try testing.expectEqual(@as(u64, 1), loop.gamepad_state.buttons);
+    try testing.expect(!loop.report_watch[0].warned);
+    try testing.expect(loop.report_watch[0].matched_any);
+}
+
+test "event_loop: stale run past the threshold releases everything once" {
+    var out = MockOutput.init(testing.allocator);
+    defer out.deinit();
+    const frames = [_][]const u8{
+        &.{ 0x01, 0x01, 0x00 },
+        &.{ 0x01, 0x02, 0x01 },
+        &.{ 0x01, 0x02, 0x01 },
+        &.{ 0x01, 0x02, 0x01 },
+        &.{ 0x01, 0x03, 0x01 },
+    };
+    var loop = try runSequenceFrames(&frames, 0, &out);
+    defer loop.deinit();
+    // press, one release on the first stale frame, press again on the fresh one.
+    try testing.expectEqual(@as(usize, 3), out.diffs.items.len);
+    try testing.expectEqual(@as(?u64, 1), out.diffs.items[0].buttons);
+    try testing.expectEqual(@as(?u64, 0), out.diffs.items[1].buttons);
+    try testing.expectEqual(@as(?u64, 1), out.diffs.items[2].buttons);
+}
+
+test "event_loop: rebind forgets the sequence baseline" {
+    var out = MockOutput.init(testing.allocator);
+    defer out.deinit();
+    const frames = [_][]const u8{&.{ 0x01, 0x01, 0x00 }};
+    var loop = try runSequenceFrames(&frames, null, &out);
+    defer loop.deinit();
+    try testing.expect(loop.sequence_gate.slots[0].has_baseline);
+    var none = [_]DeviceIO{};
+    loop.device_count = 0;
+    try loop.rebindDevices(&none);
+    try testing.expect(!loop.sequence_gate.slots[0].has_baseline);
 }
 
 // --- Adaptive trigger tests ---
