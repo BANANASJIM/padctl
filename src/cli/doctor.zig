@@ -1,6 +1,7 @@
 const std = @import("std");
 const posix = std.posix;
 const socket_client = @import("socket_client.zig");
+const exec = @import("exec.zig");
 const udev = @import("install/udev.zig");
 const scan = @import("scan.zig");
 const toml_extract = @import("toml_extract.zig");
@@ -244,9 +245,9 @@ fn runSystemctlShow(allocator: std.mem.Allocator, user_scope: bool) ?[]u8 {
     const argv_user = [_][]const u8{ "systemctl", "--user", "show", "padctl.service", "-p", "LoadState,ActiveState,SubState,ExecMainStatus" };
     const argv_system = [_][]const u8{ "systemctl", "show", "padctl.service", "-p", "LoadState,ActiveState,SubState,ExecMainStatus" };
     const argv: []const []const u8 = if (user_scope) &argv_user else &argv_system;
-    const result = std.process.Child.run(.{ .allocator = allocator, .argv = argv }) catch return null;
+    const result = exec.run(allocator, argv, .{ .capture = true }) catch return null;
     defer allocator.free(result.stderr);
-    if (result.term != .Exited or result.term.Exited != 0) {
+    if (!result.exitedZero()) {
         allocator.free(result.stdout);
         return null;
     }
@@ -376,9 +377,9 @@ pub fn resolveDaemonConfigDirs(allocator: std.mem.Allocator, exec_start: ?[]cons
 /// the daemon was launched with. Best-effort: returns null on any failure.
 fn queryServiceExecStart(allocator: std.mem.Allocator) ?[]u8 {
     const argv = [_][]const u8{ "systemctl", "--user", "show", "-p", "ExecStart", "--value", "padctl.service" };
-    const result = std.process.Child.run(.{ .allocator = allocator, .argv = &argv }) catch return null;
+    const result = exec.run(allocator, &argv, .{ .capture = true }) catch return null;
     defer allocator.free(result.stderr);
-    if (result.term != .Exited or result.term.Exited != 0) {
+    if (!result.exitedZero()) {
         allocator.free(result.stdout);
         return null;
     }

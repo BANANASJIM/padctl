@@ -158,7 +158,7 @@ pub fn build(b: *std.Build) void {
     unit_tests.linkLibC();
     if (coverage) unit_tests.setExecCmd(&.{ "kcov", "--include-path=src/", "kcov-output", null });
     const test_step = b.step("test", "Run Layer 0 + Layer 1 tests (CI)");
-    test_step.dependOn(&b.addRunArtifact(unit_tests).step);
+    test_step.dependOn(&addHermeticTestRun(b, unit_tests).step);
     const native_security_step = b.step("test-native-security", "Run native dependency security regressions");
     if (use_libusb) {
         const descriptor_test = @import("tools/build_libusb.zig").descriptorTest(b, b.dependency("libusb", .{}), target, optimize);
@@ -174,7 +174,7 @@ pub fn build(b: *std.Build) void {
     applyLibusb(b, tsan_tests, use_libusb, vendored);
     tsan_tests.linkLibC();
     const tsan_step = b.step("test-tsan", "Run tests with ThreadSanitizer");
-    tsan_step.dependOn(&b.addRunArtifact(tsan_tests).step);
+    tsan_step.dependOn(&addHermeticTestRun(b, tsan_tests).step);
 
     // test-safe: ReleaseSafe test run (catches UB under optimization)
     const safe_mod = createTestRootModule(b, target, .ReleaseSafe, false, toml_mod, capture_analyse_mod, capture_toml_gen_mod, capture_resolve_mod, build_opts);
@@ -183,7 +183,7 @@ pub fn build(b: *std.Build) void {
     applyLibusb(b, safe_tests, use_libusb, vendored);
     safe_tests.linkLibC();
     const safe_step = b.step("test-safe", "Run tests with ReleaseSafe (optimized + safety checks)");
-    safe_step.dependOn(&b.addRunArtifact(safe_tests).step);
+    safe_step.dependOn(&addHermeticTestRun(b, safe_tests).step);
 
     // check-fmt: verify code formatting
     const fmt_step = b.step("check-fmt", "Check code formatting");
@@ -199,12 +199,12 @@ pub fn build(b: *std.Build) void {
 
     // fuzz: continuous fuzzing (zig build fuzz --fuzz)
     const fuzz_step = b.step("fuzz", "Fuzz test (use: zig build fuzz --fuzz)");
-    fuzz_step.dependOn(&b.addRunArtifact(unit_tests).step);
+    fuzz_step.dependOn(&addHermeticTestRun(b, unit_tests).step);
 
     // capture L0 tests (analyse pure functions)
     const capture_tests = b.addTest(.{ .root_module = capture_analyse_mod, .filters = test_filters });
     if (coverage) capture_tests.setExecCmd(&.{ "kcov", "--include-path=src/", "kcov-output", null });
-    test_step.dependOn(&b.addRunArtifact(capture_tests).step);
+    test_step.dependOn(&addHermeticTestRun(b, capture_tests).step);
 
     const bazzite_setup_tests = b.addSystemCommand(&.{ "bash", "scripts/test-bazzite-setup.sh" });
     const bazzite_setup_test_step = b.step("test-bazzite-setup", "Run Bazzite setup script regression tests");
@@ -374,11 +374,11 @@ pub fn build(b: *std.Build) void {
     const routing_tests = b.addTest(.{ .root_module = routing_mod, .filters = test_filters });
     applyLibusb(b, routing_tests, use_libusb, vendored);
     routing_tests.linkLibC();
-    test_step.dependOn(&b.addRunArtifact(routing_tests).step);
+    test_step.dependOn(&addHermeticTestRun(b, routing_tests).step);
     const routing_safe_tests = addSupervisorUhidRoutingTests(b, target, .ReleaseSafe, false, toml_mod, build_opts, use_wasm, wasm3_c_flags, use_libusb, vendored, test_filters);
-    safe_step.dependOn(&b.addRunArtifact(routing_safe_tests).step);
+    safe_step.dependOn(&addHermeticTestRun(b, routing_safe_tests).step);
     const routing_tsan_tests = addSupervisorUhidRoutingTests(b, target, optimize, true, toml_mod, build_opts, use_wasm, wasm3_c_flags, use_libusb, vendored, test_filters);
-    tsan_step.dependOn(&b.addRunArtifact(routing_tsan_tests).step);
+    tsan_step.dependOn(&addHermeticTestRun(b, routing_tsan_tests).step);
 
     // uhid_output_dispatch_test and pidff_e2e_test are imported into
     // src/main.zig's test namespace and compiled into the main test artifact.
@@ -614,4 +614,18 @@ fn addWasm3(b: *std.Build, mod: *std.Build.Module, c_flags: []const []const u8) 
         .flags = c_flags,
     });
     mod.addIncludePath(b.path("third_party/wasm3/source"));
+}
+
+/// Run a unit-test binary with a scratch HOME/XDG tree and no editor, so no test
+/// can read or modify the developer's real config.
+fn addHermeticTestRun(b: *std.Build, tests: *std.Build.Step.Compile) *std.Build.Step.Run {
+    const run = b.addRunArtifact(tests);
+    const home = b.pathFromRoot(b.makeTempPath()); // absolute: tests assert on absolute config dirs
+    run.setEnvironmentVariable("HOME", home);
+    run.setEnvironmentVariable("XDG_CONFIG_HOME", b.pathJoin(&.{ home, ".config" }));
+    run.setEnvironmentVariable("XDG_STATE_HOME", b.pathJoin(&.{ home, ".local/state" }));
+    run.setEnvironmentVariable("XDG_DATA_HOME", b.pathJoin(&.{ home, ".local/share" }));
+    run.removeEnvironmentVariable("EDITOR");
+    run.removeEnvironmentVariable("VISUAL");
+    return run;
 }

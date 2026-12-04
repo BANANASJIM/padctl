@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const plan_mod = @import("plan.zig");
+const exec = @import("../exec.zig");
 const services_mod = @import("services.zig");
 const udev_mod = @import("udev.zig");
 const migration_mod = @import("migration.zig");
@@ -4803,4 +4804,17 @@ test "install: completion activation hints cover live user and custom prefixes o
         completions_mod.ActivationHintKind.none,
         completions_mod.activationHintKind(.package, "/opt/padctl"),
     );
+}
+
+test "services: system-scope stop/disable dispatch to systemctl" {
+    var rec = exec.Recorder{ .allocator = std.testing.allocator };
+    rec.install();
+    defer rec.uninstall();
+
+    services_mod.runSystemctlSystem(&.{ "stop", "padctl.service" });
+    services_mod.runSystemctlSystem(&.{ "disable", "padctl.service" });
+
+    try std.testing.expectEqual(@as(usize, 2), rec.calls.items.len);
+    try std.testing.expectEqualStrings("systemctl stop padctl.service", rec.calls.items[0]);
+    try std.testing.expectEqualStrings("systemctl disable padctl.service", rec.calls.items[1]);
 }
