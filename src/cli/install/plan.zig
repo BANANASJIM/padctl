@@ -1,5 +1,6 @@
 const std = @import("std");
 const scope_mod = @import("scope.zig");
+const exec = @import("../exec.zig");
 
 pub const LifecycleScope = scope_mod.LifecycleScope;
 pub const ScopeError = scope_mod.ScopeError;
@@ -164,30 +165,19 @@ pub fn atomicInstallBinary(allocator: std.mem.Allocator, src: []const u8, dst: [
 }
 
 pub fn runCmd(argv: []const []const u8) void {
-    var child = std.process.Child.init(argv, std.heap.page_allocator);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Inherit;
-    child.stderr_behavior = .Inherit;
-    _ = child.spawnAndWait() catch {};
+    _ = exec.run(std.heap.page_allocator, argv, .{}) catch {};
 }
 
 /// Like runCmd but warns on non-zero exit. Used for critical steps (enable/start).
 /// Returns true when the command exited 0, false on spawn failure or non-zero exit.
 pub fn runCmdWarn(argv: []const []const u8) bool {
-    var child = std.process.Child.init(argv, std.heap.page_allocator);
-    child.stdin_behavior = .Ignore;
-    child.stdout_behavior = .Inherit;
-    child.stderr_behavior = .Inherit;
-    const term = child.spawnAndWait() catch {
+    const res = exec.run(std.heap.page_allocator, argv, .{}) catch {
         _ = std.posix.write(std.posix.STDERR_FILENO, "warning: failed to spawn: ") catch {};
         _ = std.posix.write(std.posix.STDERR_FILENO, argv[0]) catch {};
         _ = std.posix.write(std.posix.STDERR_FILENO, "\n") catch {};
         return false;
     };
-    const failed = switch (term) {
-        .Exited => |code| code != 0,
-        else => true,
-    };
+    const failed = !res.exitedZero();
     if (failed) {
         _ = std.posix.write(std.posix.STDERR_FILENO, "warning: failed: ") catch {};
         _ = std.posix.write(std.posix.STDERR_FILENO, argv[0]) catch {};

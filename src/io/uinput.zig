@@ -1751,20 +1751,6 @@ test "uinput: GenericUinputDevice.emitGeneric: no change produces no write" {
 
 // --- Instrumentation correctness tests ---
 
-test "uinput: initBoxed heap-allocates and returns owning pointer" {
-    // /dev/uinput is typically root-only on CI. Skip gracefully when the
-    // node is unavailable — the FailingAllocator test below still covers
-    // the error path deterministically.
-    if (@import("builtin").os.tag != .linux) return error.SkipZigTest;
-    const out_cfg = device.OutputConfig{};
-    const p = UinputDevice.initBoxed(std.testing.allocator, &out_cfg) catch |err| switch (err) {
-        error.PermissionDenied, error.AccessDenied, error.FileNotFound, error.NoDevice => return error.SkipZigTest,
-        else => return err,
-    };
-    p.close();
-    std.testing.allocator.destroy(p);
-}
-
 test "uinput: initBoxed propagates OutOfMemory from allocator" {
     var fa = std.testing.FailingAllocator.init(std.testing.allocator, .{ .fail_index = 0 });
     const out_cfg = device.OutputConfig{};

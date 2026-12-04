@@ -1,6 +1,7 @@
 const std = @import("std");
 const posix = std.posix;
 const socket_client = @import("socket_client.zig");
+const exec = @import("exec.zig");
 const udev = @import("install/udev.zig");
 const scan = @import("scan.zig");
 const toml_extract = @import("toml_extract.zig");
@@ -125,6 +126,10 @@ fn runInner(allocator: std.mem.Allocator, socket_path: []const u8, writer: anyty
     const exec_start = queryServiceExecStart(allocator);
     defer if (exec_start) |es| allocator.free(es);
 
+    const fallback_owned: ?[][]const u8 = defaultFallbackDirs(allocator) catch null;
+    defer if (fallback_owned) |f| paths.freeConfigDirs(allocator, f);
+    const fallback_dirs: []const []const u8 = fallback_owned orelse &.{};
+
     var sock_buf: [std.fs.max_path_bytes]u8 = undefined;
     const resolved = socket_client.resolveSocketPath(&sock_buf);
     try writer.print("socket: {s}\n", .{resolved});
@@ -146,7 +151,7 @@ fn runInner(allocator: std.mem.Allocator, socket_path: []const u8, writer: anyty
             try printServiceHints(allocator, writer);
             try printDriverBlock(writer);
             try writer.writeByte('\n');
-            try printSupportedDevices(allocator, status_devices, exec_start, writer);
+            try printSupportedDevices(allocator, status_devices, exec_start, fallback_dirs, writer);
             return;
         },
         else => {
@@ -154,7 +159,7 @@ fn runInner(allocator: std.mem.Allocator, socket_path: []const u8, writer: anyty
             try printServiceHints(allocator, writer);
             try printDriverBlock(writer);
             try writer.writeByte('\n');
-            try printSupportedDevices(allocator, status_devices, exec_start, writer);
+            try printSupportedDevices(allocator, status_devices, exec_start, fallback_dirs, writer);
             return;
         },
     };
@@ -164,7 +169,7 @@ fn runInner(allocator: std.mem.Allocator, socket_path: []const u8, writer: anyty
         try writer.writeAll("daemon: UP (no status response)\n");
         try printDriverBlock(writer);
         try writer.writeByte('\n');
-        try printSupportedDevices(allocator, status_devices, exec_start, writer);
+        try printSupportedDevices(allocator, status_devices, exec_start, fallback_dirs, writer);
         return;
     };
     defer allocator.free(resp);
@@ -179,7 +184,7 @@ fn runInner(allocator: std.mem.Allocator, socket_path: []const u8, writer: anyty
 
     try printDriverBlock(writer);
     try writer.writeByte('\n');
-    try printSupportedDevices(allocator, status_devices, exec_start, writer);
+    try printSupportedDevices(allocator, status_devices, exec_start, fallback_dirs, writer);
 }
 
 pub const ServiceState = struct {
@@ -244,9 +249,9 @@ fn runSystemctlShow(allocator: std.mem.Allocator, user_scope: bool) ?[]u8 {
     const argv_user = [_][]const u8{ "systemctl", "--user", "show", "padctl.service", "-p", "LoadState,ActiveState,SubState,ExecMainStatus" };
     const argv_system = [_][]const u8{ "systemctl", "show", "padctl.service", "-p", "LoadState,ActiveState,SubState,ExecMainStatus" };
     const argv: []const []const u8 = if (user_scope) &argv_user else &argv_system;
-    const result = std.process.Child.run(.{ .allocator = allocator, .argv = argv }) catch return null;
+    const result = exec.run(allocator, argv, .{ .capture = true }) catch return null;
     defer allocator.free(result.stderr);
-    if (result.term != .Exited or result.term.Exited != 0) {
+    if (!result.exitedZero()) {
         allocator.free(result.stdout);
         return null;
     }
@@ -324,6 +329,31 @@ pub fn configDirFromExecStart(exec_start: []const u8) ?[]const u8 {
 /// raw `systemctl show -p ExecStart` value (or null when unavailable).
 /// Caller owns the returned slice and each element.
 pub fn resolveDoctorDeviceDirs(allocator: std.mem.Allocator, exec_start: ?[]const u8) ![][]const u8 {
+    const fallback = try defaultFallbackDirs(allocator);
+    defer paths.freeConfigDirs(allocator, fallback);
+    return resolveDoctorDeviceDirsWith(allocator, exec_start, fallback);
+}
+
+/// Install-prefix and user/system config dirs scanned after the daemon's own
+/// `--config-dir`. Caller owns the returned slice and each element.
+fn defaultFallbackDirs(allocator: std.mem.Allocator) ![][]const u8 {
+    var dirs: std.ArrayList([]const u8) = .{};
+    errdefer {
+        for (dirs.items) |d| allocator.free(d);
+        dirs.deinit(allocator);
+    }
+    for ([_][]const u8{ "/usr/local/share/padctl/devices", "/usr/share/padctl/devices" }) |d| {
+        try dirs.append(allocator, try allocator.dupe(u8, d));
+    }
+    const config_dirs = paths.resolveDeviceConfigDirs(allocator) catch null;
+    defer if (config_dirs) |cd| paths.freeConfigDirs(allocator, cd);
+    if (config_dirs) |cd| {
+        for (cd) |d| try dirs.append(allocator, try allocator.dupe(u8, d));
+    }
+    return dirs.toOwnedSlice(allocator);
+}
+
+fn resolveDoctorDeviceDirsWith(allocator: std.mem.Allocator, exec_start: ?[]const u8, fallback: []const []const u8) ![][]const u8 {
     var dirs: std.ArrayList([]const u8) = .{};
     errdefer {
         for (dirs.items) |d| allocator.free(d);
@@ -344,14 +374,7 @@ pub fn resolveDoctorDeviceDirs(allocator: std.mem.Allocator, exec_start: ?[]cons
     if (exec_start) |es| {
         if (configDirFromExecStart(es)) |cfg| try append(allocator, &dirs, cfg);
     }
-    try append(allocator, &dirs, "/usr/local/share/padctl/devices");
-    try append(allocator, &dirs, "/usr/share/padctl/devices");
-
-    const config_dirs = paths.resolveDeviceConfigDirs(allocator) catch null;
-    defer if (config_dirs) |cd| paths.freeConfigDirs(allocator, cd);
-    if (config_dirs) |cd| {
-        for (cd) |d| try append(allocator, &dirs, d);
-    }
+    for (fallback) |d| try append(allocator, &dirs, d);
 
     return dirs.toOwnedSlice(allocator);
 }
@@ -376,9 +399,9 @@ pub fn resolveDaemonConfigDirs(allocator: std.mem.Allocator, exec_start: ?[]cons
 /// the daemon was launched with. Best-effort: returns null on any failure.
 fn queryServiceExecStart(allocator: std.mem.Allocator) ?[]u8 {
     const argv = [_][]const u8{ "systemctl", "--user", "show", "-p", "ExecStart", "--value", "padctl.service" };
-    const result = std.process.Child.run(.{ .allocator = allocator, .argv = &argv }) catch return null;
+    const result = exec.run(allocator, &argv, .{ .capture = true }) catch return null;
     defer allocator.free(result.stderr);
-    if (result.term != .Exited or result.term.Exited != 0) {
+    if (!result.exitedZero()) {
         allocator.free(result.stdout);
         return null;
     }
@@ -589,10 +612,10 @@ pub fn pickScanEntry(entries: []const scan.ScanEntry, vid: u16, pid: u16) ?scan.
     return denied;
 }
 
-fn printSupportedDevices(allocator: std.mem.Allocator, status_devices: []const StatusDevice, exec_start: ?[]const u8, writer: anytype) !void {
+fn printSupportedDevices(allocator: std.mem.Allocator, status_devices: []const StatusDevice, exec_start: ?[]const u8, fallback: []const []const u8, writer: anytype) !void {
     try writer.writeAll("[supported devices]\n");
 
-    const dirs = resolveDoctorDeviceDirs(allocator, exec_start) catch {
+    const dirs = resolveDoctorDeviceDirsWith(allocator, exec_start, fallback) catch {
         try writer.writeAll("note: could not resolve device config directories\n");
         return;
     };
@@ -944,7 +967,7 @@ test "doctor: resolveDoctorDeviceDirs: ostree devices found outside /usr/share" 
     const exec_start = try std.fmt.allocPrint(allocator, "{s}/usr/local/bin/padctl --config-dir {s}", .{ tmp_path, cfg_dir });
     defer allocator.free(exec_start);
 
-    const dirs = try resolveDoctorDeviceDirs(allocator, exec_start);
+    const dirs = try resolveDoctorDeviceDirsWith(allocator, exec_start, &.{});
     defer paths.freeConfigDirs(allocator, dirs);
     try testing.expectEqualStrings(cfg_dir, dirs[0]);
 
@@ -975,7 +998,7 @@ test "doctor: printSupportedDevices prints scanned paths and count when zero" {
     var buf: std.ArrayList(u8) = .{};
     defer buf.deinit(allocator);
 
-    try printSupportedDevices(allocator, &.{}, null, buf.writer(allocator));
+    try printSupportedDevices(allocator, &.{}, null, &.{}, buf.writer(allocator));
     const out = buf.items;
 
     // Must not be a blank section: header + observability lines are present.
@@ -1006,7 +1029,7 @@ test "doctor: printSupportedDevices finds device via ExecStart config-dir" {
 
     var buf: std.ArrayList(u8) = .{};
     defer buf.deinit(allocator);
-    try printSupportedDevices(allocator, &.{}, exec_start, buf.writer(allocator));
+    try printSupportedDevices(allocator, &.{}, exec_start, &.{}, buf.writer(allocator));
     const out = buf.items;
 
     try testing.expect(std.mem.indexOf(u8, out, "found 1 device(s)") != null);

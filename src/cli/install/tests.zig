@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const plan_mod = @import("plan.zig");
+const exec = @import("../exec.zig");
 const services_mod = @import("services.zig");
 const udev_mod = @import("udev.zig");
 const migration_mod = @import("migration.zig");
@@ -944,6 +945,9 @@ test "uninstall: legacy padctl-resume.service is removed (non-immutable)" {
 test "install: uninstall removes runtime state paths under system scope" {
     const testing = std.testing;
     const allocator = testing.allocator;
+    var spawns = exec.Recorder{ .allocator = allocator };
+    spawns.install();
+    defer spawns.uninstall();
 
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -998,6 +1002,10 @@ test "install: uninstall removes runtime state paths under system scope" {
         std.debug.print("padctl.sock not cleaned up under runtime-root override: {s}\n", .{sock_path});
         return error.RuntimeSockNotRemoved;
     } else |_| {}
+
+    try testing.expect(spawns.calls.items.len >= 2);
+    try testing.expectEqualStrings("systemctl stop padctl.service", spawns.calls.items[0]);
+    try testing.expectEqualStrings("systemctl disable padctl.service", spawns.calls.items[1]);
 }
 
 // --- issue #216: probe-and-stop guard before unlinking live socket ---
@@ -1027,6 +1035,9 @@ const ProbeRig = struct {
 test "uninstall: probes live daemon and stops in both scopes before unlink (issue #216)" {
     const testing = std.testing;
     const allocator = testing.allocator;
+    var spawns = exec.Recorder{ .allocator = allocator };
+    spawns.install();
+    defer spawns.uninstall();
 
     ProbeRig.reset();
     defer ProbeRig.reset();
@@ -1082,6 +1093,9 @@ test "uninstall: probes live daemon and stops in both scopes before unlink (issu
 test "uninstall: dead daemon triggers no stop call (issue #216)" {
     const testing = std.testing;
     const allocator = testing.allocator;
+    var spawns = exec.Recorder{ .allocator = allocator };
+    spawns.install();
+    defer spawns.uninstall();
 
     ProbeRig.reset();
     defer ProbeRig.reset();
@@ -1131,6 +1145,9 @@ test "uninstall: dead daemon triggers no stop call (issue #216)" {
 test "uninstall: stop failure refuses unlink and returns DaemonStopFailed (issue #216)" {
     const testing = std.testing;
     const allocator = testing.allocator;
+    var spawns = exec.Recorder{ .allocator = allocator };
+    spawns.install();
+    defer spawns.uninstall();
 
     ProbeRig.reset();
     defer ProbeRig.reset();
@@ -1178,6 +1195,9 @@ test "uninstall: stop failure refuses unlink and returns DaemonStopFailed (issue
 test "uninstall: daemon survives stop returns DaemonStillAlive and keeps socket (issue #216)" {
     const testing = std.testing;
     const allocator = testing.allocator;
+    var spawns = exec.Recorder{ .allocator = allocator };
+    spawns.install();
+    defer spawns.uninstall();
 
     ProbeRig.reset();
     defer ProbeRig.reset();
@@ -1228,6 +1248,9 @@ test "uninstall: daemon survives stop returns DaemonStillAlive and keeps socket 
 test "uninstall: GCs dangling *.wants/padctl.service symlinks" {
     const testing = std.testing;
     const allocator = testing.allocator;
+    var spawns = exec.Recorder{ .allocator = allocator };
+    spawns.install();
+    defer spawns.uninstall();
 
     ProbeRig.reset();
     defer ProbeRig.reset();
@@ -4307,6 +4330,9 @@ test "uninstall: package scope skips ALL runtime ops" {
 test "uninstall: user scope routes to user systemctl only" {
     const testing = std.testing;
     const allocator = testing.allocator;
+    var spawns = exec.Recorder{ .allocator = allocator };
+    spawns.install();
+    defer spawns.uninstall();
 
     ProbeRig.reset();
     defer ProbeRig.reset();
@@ -4344,6 +4370,10 @@ test "uninstall: user scope routes to user systemctl only" {
     // path only fires when probeSocketAlive returns true, and there's no socket
     // here, so stopDaemonScope is never called — calls list stays empty.
     try testing.expectEqual(@as(usize, 0), ProbeRig.calls.items.len);
+    for (spawns.calls.items) |c| {
+        try testing.expect(!std.mem.eql(u8, c, "systemctl stop padctl.service"));
+        try testing.expect(!std.mem.eql(u8, c, "systemctl disable padctl.service"));
+    }
 }
 
 // --- post-install daemon verification gate ---
@@ -4803,4 +4833,17 @@ test "install: completion activation hints cover live user and custom prefixes o
         completions_mod.ActivationHintKind.none,
         completions_mod.activationHintKind(.package, "/opt/padctl"),
     );
+}
+
+test "services: system-scope stop/disable dispatch to systemctl" {
+    var rec = exec.Recorder{ .allocator = std.testing.allocator };
+    rec.install();
+    defer rec.uninstall();
+
+    services_mod.runSystemctlSystem(&.{ "stop", "padctl.service" });
+    services_mod.runSystemctlSystem(&.{ "disable", "padctl.service" });
+
+    try std.testing.expectEqual(@as(usize, 2), rec.calls.items.len);
+    try std.testing.expectEqualStrings("systemctl stop padctl.service", rec.calls.items[0]);
+    try std.testing.expectEqualStrings("systemctl disable padctl.service", rec.calls.items[1]);
 }
