@@ -345,7 +345,7 @@ How it works, per report:
 - The first matching report only records the counter and is dropped.
 - A report whose counter bytes differ from the previous one is fresh and is processed normally.
 - A report with the same counter bytes is stale and is dropped.
-- If stale reports continue for 500 ms after the last fresh one, padctl emits one neutral state (buttons, sticks, triggers and motion zeroed, touch released, battery untouched) so nothing stays held. Fresh reports then resume normally. The 500 ms is fixed, taken from SDL's disconnect timeout.
+- If no fresh report arrives for 500 ms, whether stale repeats keep coming or the dongle goes completely silent, padctl emits one neutral state (buttons, sticks, triggers and motion zeroed, touch released, battery untouched) so nothing stays held. Fresh reports then resume normally. The 500 ms is fixed, taken from SDL's disconnect timeout; a one-shot timer covers the silent case and is only armed for devices that have a `sequence` report.
 
 Stale reports still count as matched, so they do not trigger the "no report matched" warning. `sequence` is not applied when a WASM plugin overrides report parsing.
 

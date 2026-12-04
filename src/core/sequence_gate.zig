@@ -47,6 +47,40 @@ pub const SequenceGate = struct {
         return .release;
     }
 
+    pub const Expiry = struct {
+        /// At least one report went quiet for the full delay and was released.
+        release: bool = false,
+        /// Time until the next still-live report would expire.
+        next_ns: ?i128 = null,
+    };
+
+    /// Timer path: nothing arrived at all. Releases every report that has been
+    /// silent for the full delay since its last fresh frame.
+    pub fn expire(self: *SequenceGate, now_ns: i128) Expiry {
+        var ex = Expiry{};
+        for (&self.slots) |*s| {
+            if (!s.has_baseline or s.released) continue;
+            const left = self.release_after_ns - (now_ns - s.last_fresh_ns);
+            if (left <= 0) {
+                s.released = true;
+                ex.release = true;
+            } else if (ex.next_ns == null or left < ex.next_ns.?) {
+                ex.next_ns = left;
+            }
+        }
+        return ex;
+    }
+
+    /// True while some report could still expire.
+    pub fn anyLive(self: *const SequenceGate) bool {
+        for (self.slots) |s| if (s.has_baseline and !s.released) return true;
+        return false;
+    }
+
+    pub fn isLive(self: *const SequenceGate, index: usize) bool {
+        return self.slots[index].has_baseline and !self.slots[index].released;
+    }
+
     pub fn reset(self: *SequenceGate) void {
         const after = self.release_after_ns;
         self.* = .{ .release_after_ns = after };
@@ -164,4 +198,29 @@ test "sequence_gate: neutral delta zeroes input and leaves battery untouched" {
     try testing.expectEqual(@as(?i16, 0), d.gyro_z);
     try testing.expectEqual(@as(?bool, false), d.touch1_active);
     try testing.expectEqual(@as(?u8, null), d.battery_level);
+}
+
+test "sequence_gate: expire releases silent reports once and reports the next deadline" {
+    var g = SequenceGate{};
+    _ = g.observe(0, &.{0x10}, 0);
+    _ = g.observe(1, &.{0x10}, 0);
+    _ = g.observe(1, &.{0x11}, 200 * ms);
+    const first = g.expire(500 * ms);
+    try testing.expect(first.release);
+    try testing.expectEqual(@as(?i128, 200 * ms), first.next_ns);
+    try testing.expect(g.anyLive());
+    const second = g.expire(700 * ms);
+    try testing.expect(second.release);
+    try testing.expectEqual(@as(?i128, null), second.next_ns);
+    try testing.expect(!g.anyLive());
+    try testing.expect(!g.expire(900 * ms).release);
+}
+
+test "sequence_gate: a fresh report after a timer release resumes" {
+    var g = SequenceGate{};
+    _ = g.observe(0, &.{0x10}, 0);
+    try testing.expect(g.expire(600 * ms).release);
+    try testing.expectEqual(Verdict.drop, g.observe(0, &.{0x10}, 700 * ms));
+    try testing.expectEqual(Verdict.fresh, g.observe(0, &.{0x11}, 800 * ms));
+    try testing.expect(g.isLive(0));
 }
