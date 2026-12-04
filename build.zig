@@ -617,14 +617,20 @@ fn addWasm3(b: *std.Build, mod: *std.Build.Module, c_flags: []const []const u8) 
 }
 
 /// Run a unit-test binary with a scratch HOME/XDG tree and no editor, so no test
-/// can read or modify the developer's real config.
+/// can read or modify the developer's real config. The tree is a fixed dir under
+/// the cache root (stable across builds); tests use tmpDir for their own state.
 fn addHermeticTestRun(b: *std.Build, tests: *std.Build.Step.Compile) *std.Build.Step.Run {
     const run = b.addRunArtifact(tests);
-    const home = b.pathFromRoot(b.makeTempPath()); // absolute: tests assert on absolute config dirs
+    // Absolute: tests assert on absolute config dirs.
+    const home = b.pathFromRoot(b.cache_root.join(b.allocator, &.{"test-home"}) catch @panic("OOM"));
+    const runtime = b.pathJoin(&.{ home, "run" });
+    std.fs.cwd().makePath(runtime) catch |err| std.debug.panic("cannot create {s}: {s}", .{ runtime, @errorName(err) });
     run.setEnvironmentVariable("HOME", home);
     run.setEnvironmentVariable("XDG_CONFIG_HOME", b.pathJoin(&.{ home, ".config" }));
     run.setEnvironmentVariable("XDG_STATE_HOME", b.pathJoin(&.{ home, ".local/state" }));
     run.setEnvironmentVariable("XDG_DATA_HOME", b.pathJoin(&.{ home, ".local/share" }));
+    run.setEnvironmentVariable("XDG_RUNTIME_DIR", runtime);
+    run.removeEnvironmentVariable("PADCTL_SOCKET");
     run.removeEnvironmentVariable("EDITOR");
     run.removeEnvironmentVariable("VISUAL");
     return run;

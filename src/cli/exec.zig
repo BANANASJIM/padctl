@@ -6,6 +6,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 
 pub const Options = struct {
+    /// Ignored when `capture` is set (Child.run closes stdin).
     stdin: std.process.Child.StdIo = .Ignore,
     /// Capture stdout/stderr (owned by the caller's allocator) instead of inheriting them.
     capture: bool = false,
@@ -28,7 +29,8 @@ pub const Result = struct {
 
 pub const Runner = *const fn (std.mem.Allocator, []const []const u8, Options) anyerror!Result;
 
-/// Tests that reach a real spawn without installing a fake fail loudly.
+/// Test builds default to `denyRun`, which logs an error (failing the test) so a
+/// test that reaches a real spawn must install a `Recorder`.
 pub var runner: Runner = if (builtin.is_test) denyRun else realRun;
 
 pub fn run(allocator: std.mem.Allocator, argv: []const []const u8, opts: Options) !Result {
@@ -47,7 +49,8 @@ fn realRun(allocator: std.mem.Allocator, argv: []const []const u8, opts: Options
     return .{ .term = try child.spawnAndWait() };
 }
 
-fn denyRun(_: std.mem.Allocator, _: []const []const u8, _: Options) anyerror!Result {
+fn denyRun(_: std.mem.Allocator, argv: []const []const u8, _: Options) anyerror!Result {
+    std.log.err("spawn denied in test: {s}", .{argv[0]});
     return error.SpawnDeniedInTest;
 }
 
@@ -93,8 +96,4 @@ test "exec: recorder captures argv without spawning" {
     try std.testing.expectEqualStrings("out", r.stdout);
     try std.testing.expectEqual(@as(usize, 1), rec.calls.items.len);
     try std.testing.expectEqualStrings("systemctl stop padctl.service", rec.calls.items[0]);
-}
-
-test "exec: default runner refuses to spawn in tests" {
-    try std.testing.expectError(error.SpawnDeniedInTest, run(std.testing.allocator, &.{"true"}, .{}));
 }
