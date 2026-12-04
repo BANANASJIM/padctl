@@ -22,7 +22,8 @@ const command = @import("core/command.zig");
 const fillTemplate = command.fillTemplate;
 const applyChecksum = command.applyChecksum;
 const Param = command.Param;
-const AdaptiveTriggerConfig = @import("config/mapping.zig").AdaptiveTriggerConfig;
+const mapping_mod = @import("config/mapping.zig");
+const AdaptiveTriggerConfig = mapping_mod.AdaptiveTriggerConfig;
 const MappingConfig = @import("config/mapping.zig").MappingConfig;
 const wasm_runtime = @import("wasm/runtime.zig");
 pub const WasmPlugin = wasm_runtime.WasmPlugin;
@@ -405,68 +406,15 @@ pub const EventLoopContext = struct {
     test_fail_rumble_writer_start: bool = false,
 };
 
-fn i64ToParamValue(v: ?i64) u16 {
-    const raw = v orelse 0;
-    const clamped: u8 = @intCast(std.math.clamp(raw, 0, 255));
-    return @as(u16, clamped) << 8;
-}
-
-const AdaptiveTriggerParamConfig = @import("config/mapping.zig").AdaptiveTriggerParamConfig;
-const empty_at_params = AdaptiveTriggerParamConfig{};
-
-fn buildAdaptiveTriggerParams(buf: *[12]Param, at: *const AdaptiveTriggerConfig) []const Param {
-    const r = at.right orelse empty_at_params;
-    const l = at.left orelse empty_at_params;
-    buf[0] = .{ .name = "r_position", .value = i64ToParamValue(r.position) };
-    buf[1] = .{ .name = "r_strength", .value = i64ToParamValue(r.strength) };
-    buf[2] = .{ .name = "r_start", .value = i64ToParamValue(r.start) };
-    buf[3] = .{ .name = "r_end", .value = i64ToParamValue(r.end) };
-    buf[4] = .{ .name = "r_amplitude", .value = i64ToParamValue(r.amplitude) };
-    buf[5] = .{ .name = "r_frequency", .value = i64ToParamValue(r.frequency) };
-    buf[6] = .{ .name = "l_position", .value = i64ToParamValue(l.position) };
-    buf[7] = .{ .name = "l_strength", .value = i64ToParamValue(l.strength) };
-    buf[8] = .{ .name = "l_start", .value = i64ToParamValue(l.start) };
-    buf[9] = .{ .name = "l_end", .value = i64ToParamValue(l.end) };
-    buf[10] = .{ .name = "l_amplitude", .value = i64ToParamValue(l.amplitude) };
-    buf[11] = .{ .name = "l_frequency", .value = i64ToParamValue(l.frequency) };
-    return buf[0..12];
-}
+const output_state = @import("output_state.zig");
+const buildAdaptiveTriggerParams = output_state.buildAdaptiveTriggerParams;
+pub const applyAdaptiveTrigger = output_state.applyAdaptiveTrigger;
 
 /// Resolve a USB interface ID to the devices array index, counting only
 /// non-suppress interfaces so routing is independent of TOML ordering.
 /// Returns null when the interface ID is unknown or suppress-class.
 fn resolveIfaceIdx(dcfg: *const DeviceConfig, iface_id: i64) ?usize {
     return device_cfg.deviceIndexForInterface(dcfg, iface_id);
-}
-
-pub fn applyAdaptiveTrigger(
-    devices: []DeviceIO,
-    alloc: std.mem.Allocator,
-    dcfg: *const DeviceConfig,
-    at_cfg: *const AdaptiveTriggerConfig,
-) void {
-    const cmds = dcfg.commands orelse return;
-
-    var name_buf: [64]u8 = undefined;
-    const prefix = at_cfg.command_prefix;
-    if (prefix.len + at_cfg.mode.len > name_buf.len) return;
-    @memcpy(name_buf[0..prefix.len], prefix);
-    @memcpy(name_buf[prefix.len .. prefix.len + at_cfg.mode.len], at_cfg.mode);
-    const cmd_name = name_buf[0 .. prefix.len + at_cfg.mode.len];
-
-    const cmd = cmds.map.get(cmd_name) orelse return;
-    var params_buf: [12]Param = undefined;
-    const params = buildAdaptiveTriggerParams(&params_buf, at_cfg);
-
-    if (fillTemplate(alloc, cmd.template, params)) |bytes| {
-        defer alloc.free(bytes);
-        if (cmd.checksum) |*cs| command.applyChecksum(bytes, cs);
-        if (resolveIfaceIdx(dcfg, cmd.interface)) |idx| {
-            if (idx < devices.len) {
-                devices[idx].write(bytes) catch {};
-            }
-        }
-    } else |_| {}
 }
 
 fn logUnmatchedReports(tag: []const u8, interface_id: u8, reason: interpreter_mod.NoMatch, w: *const report_watch.ReportWatch) void {
@@ -486,12 +434,15 @@ fn logUnmatchedReports(tag: []const u8, interface_id: u8, reason: interpreter_mo
         .no_bytes_match => |r| {
             var match_buf: [96]u8 = undefined;
             const match_desc: []const u8 = blk: {
-                const m = r.match orelse break :blk "no match bytes";
+                const ms = r.match orelse break :blk "no match bytes";
                 var fbs = std.io.fixedBufferStream(&match_buf);
                 const wr = fbs.writer();
-                wr.print("bytes", .{}) catch {};
-                for (m.expect) |b| wr.print(" {x:0>2}", .{@as(u8, @intCast(b))}) catch {};
-                wr.print(" at offset {d}", .{m.offset}) catch {};
+                for (ms, 0..) |m, mi| {
+                    if (mi > 0) wr.writeAll(" and ") catch {};
+                    wr.print("bytes", .{}) catch {};
+                    for (m.expect) |b| wr.print(" {x:0>2}", .{@as(u8, @intCast(b))}) catch {};
+                    wr.print(" at offset {d}", .{m.offset}) catch {};
+                }
                 break :blk fbs.getWritten();
             };
             std.log.warn(
@@ -525,6 +476,8 @@ pub const EventLoop = struct {
     /// Periodic timerfd for the init keepalive command (slot 5).
     keepalive_fd: posix.fd_t,
     keepalive: ?Keepalive = null,
+    synced_layer_gen: u32 = 0,
+    output_applied: output_state.Applied = .{},
     /// State machine that tracks per-effect deadlines and decides when
     /// to fire a stop frame. See src/core/rumble_scheduler.zig.
     rumble_scheduler: RumbleScheduler,
@@ -941,6 +894,19 @@ pub const EventLoop = struct {
         }
     }
 
+    /// Resend LED / adaptive_trigger state when the active layer changed
+    /// (or unconditionally with `force`).
+    fn syncOutputState(self: *EventLoop, ctx: EventLoopContext, force: bool) void {
+        const alloc = ctx.allocator orelse return;
+        const dcfg = ctx.device_config orelse return;
+        const mcfg = ctx.mapping_config orelse return;
+        const gen: u32 = if (ctx.mapper) |m| m.layer_gen else 0;
+        if (!force and gen == self.synced_layer_gen) return;
+        self.synced_layer_gen = gen;
+        const active = if (ctx.mapper) |m| m.activeLayer() else null;
+        output_state.syncLayerOutput(ctx.devices, alloc, dcfg, mcfg, active, &self.output_applied);
+    }
+
     fn armRumbleTimer(self: *EventLoop, scheduler_deadline_ns: ?i128) void {
         // Include the stuck deadline so an idle device still wakes to report it.
         const pending = minDeadline(scheduler_deadline_ns, self.pending_rumble_deadline_ns);
@@ -972,16 +938,8 @@ pub const EventLoop = struct {
         }
         var buf: [512]u8 = undefined;
 
-        // Apply adaptive trigger config at startup (one-shot send)
-        if (ctx.allocator) |alloc| {
-            if (ctx.device_config) |dcfg| {
-                if (ctx.mapping_config) |mcfg| {
-                    if (mcfg.adaptive_trigger) |*at| {
-                        applyAdaptiveTrigger(ctx.devices, alloc, dcfg, at);
-                    }
-                }
-            }
-        }
+        // run() is re-entered on startup, mapping switch and reconnect.
+        self.syncOutputState(ctx, true);
 
         const timeout: ?posix.timespec = if (ctx.poll_timeout_ms) |ms|
             .{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) }
@@ -1364,6 +1322,8 @@ pub const EventLoop = struct {
                     }
                 }
             }
+
+            self.syncOutputState(ctx, false);
         }
         self.running = false;
     }
@@ -2177,8 +2137,6 @@ test "event_loop: reports that never match a [[report]] are flagged once" {
 
 // --- Adaptive trigger tests ---
 
-const mapping_mod = @import("config/mapping.zig");
-
 test "event_loop: buildAdaptiveTriggerParams: maps left/right values with shift" {
     const at = mapping_mod.AdaptiveTriggerConfig{
         .mode = "feedback",
@@ -2356,6 +2314,98 @@ test "event_loop: applyAdaptiveTrigger: custom command_prefix routes correctly" 
     try testing.expectEqual(@as(u8, 0xaa), mock_dev.write_log.items[0]);
     try testing.expectEqual(@as(u8, 10), mock_dev.write_log.items[1]);
     try testing.expectEqual(@as(u8, 20), mock_dev.write_log.items[2]);
+}
+
+test "event_loop: layer LED is applied on enter and base restored on exit" {
+    const allocator = testing.allocator;
+
+    const dev_toml =
+        \\[device]
+        \\name = "T"
+        \\vid = 1
+        \\pid = 2
+        \\[[device.interface]]
+        \\id = 0
+        \\class = "hid"
+        \\[[report]]
+        \\name = "r"
+        \\interface = 0
+        \\size = 1
+        \\[report.button_group]
+        \\source = { offset = 0, size = 1 }
+        \\map = { A = 0 }
+        \\[commands.led]
+        \\interface = 0
+        \\template = "aa {r:u8} {g:u8} {b:u8}"
+    ;
+    const map_toml =
+        \\[led]
+        \\color = "#102030"
+        \\[[layer]]
+        \\name = "l"
+        \\trigger = "A"
+        \\activation = "toggle"
+        \\[layer.led]
+        \\color = "#ff0080"
+    ;
+    const parsed_dev = try device_mod.parseString(allocator, dev_toml);
+    defer parsed_dev.deinit();
+    const parsed_map = try mapping_mod.parseString(allocator, map_toml);
+    defer parsed_map.deinit();
+    const interp = Interpreter.init(&parsed_dev.value);
+
+    var probe = try EventLoop.initManaged();
+    var m = try mapper_mod.Mapper.init(&parsed_map.value, probe.macro_timer_fd, allocator);
+    defer m.deinit();
+    probe.deinit();
+
+    const base = [_]u8{ 0xaa, 0x10, 0x20, 0x30 };
+    const layer = [_]u8{ 0xaa, 0xff, 0x00, 0x80 };
+    const press = [_]u8{0x01};
+    const release = [_]u8{0x00};
+
+    const Runner = struct {
+        fn run(a: std.mem.Allocator, frames: []const []const u8, mapper: *mapper_mod.Mapper, dcfg: *const DeviceConfig, mcfg: *const MappingConfig, ip: *const Interpreter) ![]u8 {
+            var loop = try EventLoop.initManaged();
+            defer loop.deinit();
+            var mock = try MockDeviceIO.init(a, frames);
+            defer mock.deinit();
+            const dev = mock.deviceIO();
+            try loop.addDevice(dev);
+            var out = MockOutput.init(a);
+            defer out.deinit();
+            try mock.signal();
+            var devs = [_]DeviceIO{dev};
+            const elc = EventLoopContext{
+                .devices = &devs,
+                .interpreter = ip,
+                .output = out.outputDevice(),
+                .mapper = mapper,
+                .allocator = a,
+                .device_config = dcfg,
+                .mapping_config = mcfg,
+                .poll_timeout_ms = 100,
+            };
+            const T = struct {
+                fn go(l: *EventLoop, c: EventLoopContext) void {
+                    l.run(c) catch {};
+                }
+            };
+            const thread = try std.Thread.spawn(.{}, T.go, .{ &loop, elc });
+            std.Thread.sleep(100 * std.time.ns_per_ms);
+            loop.stop();
+            thread.join();
+            return a.dupe(u8, mock.write_log.items);
+        }
+    };
+
+    const enter_log = try Runner.run(allocator, &.{ &press, &release }, &m, &parsed_dev.value, &parsed_map.value, &interp);
+    defer allocator.free(enter_log);
+    try testing.expectEqualSlices(u8, &(base ++ layer), enter_log);
+
+    const exit_log = try Runner.run(allocator, &.{ &press, &release }, &m, &parsed_dev.value, &parsed_map.value, &interp);
+    defer allocator.free(exit_log);
+    try testing.expectEqualSlices(u8, &(layer ++ base), exit_log);
 }
 
 test "event_loop: stuck rumble flushes the flight recorder once per episode" {

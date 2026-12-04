@@ -1263,9 +1263,8 @@ pub const Supervisor = struct {
         if (tx.new_mapper) |*new_mapper| {
             new_mapper.seedInputState(m.instance.loop.gamepad_state);
         }
-        m.instance.mapper = tx.new_mapper.?;
+        m.instance.installMapping(tx.new_mapper.?, &tx.parsed_ptr.?.value);
         tx.new_mapper = null;
-        m.instance.mapping_cfg = &tx.parsed_ptr.?.value;
         self.installChordDetector(m);
         // Rebuild AuxDevice when switching mappings so newly required KEY_* or
         // REL_* capabilities become available. Warn rather than propagate on
@@ -1458,9 +1457,8 @@ pub const Supervisor = struct {
                 // Rebuild the mapper so layer state/timers do not keep slices into
                 // the old mapping arena after the swap below.
                 new_mapper.seedInputState(m.instance.loop.gamepad_state);
-                m.instance.mapper = new_mapper;
+                m.instance.installMapping(new_mapper, map_copy);
                 new_mapper_installed = true;
-                m.instance.mapping_cfg = map_copy;
                 self.installChordDetector(m);
                 m.instance.rebuildAuxIfChanged(map_copy, old_mapping_cfg) catch |err| {
                     std.log.warn("rebuildAuxIfChanged: {}", .{err});

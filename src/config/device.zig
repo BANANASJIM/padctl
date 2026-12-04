@@ -135,11 +135,49 @@ pub const ChecksumConfig = struct {
     seed: ?i64 = null,
 };
 
+/// `match` is one `{ offset, expect }` table or an array of them; an array
+/// matches only when every element does.
 pub const ReportConfig = struct {
     name: []const u8,
     interface: i64,
     size: i64,
-    match: ?MatchConfig = null,
+    match: ?[]const MatchConfig = null,
+    fields: ?toml.HashMap(FieldConfig) = null,
+    button_group: ?ButtonGroupConfig = null,
+    checksum: ?ChecksumConfig = null,
+
+    /// The TOML mapper turns a table into a struct or an array into a slice,
+    /// never both. Wrap a single `match` table into a one-element array, then
+    /// run the default mapping on the same fields.
+    pub fn tomlIntoStruct(ctx: anytype, table: *toml.Table) !ReportConfig {
+        if (table.getPtr("match")) |v| {
+            if (v.* == .table) {
+                const list = try ctx.alloc.create(toml.ValueList);
+                list.* = .empty;
+                try list.append(ctx.alloc, v.*);
+                v.* = .{ .array = list };
+            }
+        }
+        // The default mapping destroys the table pointer it is given; pass a
+        // copy so the caller's own destroy stays valid.
+        const inner = try ctx.alloc.create(toml.Table);
+        inner.* = table.*;
+        var holder = toml.Table.init(ctx.alloc);
+        try holder.put("report", .{ .table = inner });
+        const mapped = try toml.HashMap(ReportPlain).tomlIntoStruct(ctx, &holder);
+        const plain = mapped.map.get("report").?;
+        var out: ReportConfig = undefined;
+        inline for (std.meta.fields(ReportConfig)) |f| @field(out, f.name) = @field(plain, f.name);
+        return out;
+    }
+};
+
+/// Same fields as `ReportConfig`, without the custom mapping hook.
+const ReportPlain = struct {
+    name: []const u8,
+    interface: i64,
+    size: i64,
+    match: ?[]const MatchConfig = null,
     fields: ?toml.HashMap(FieldConfig) = null,
     button_group: ?ButtonGroupConfig = null,
     checksum: ?ChecksumConfig = null,
@@ -745,12 +783,15 @@ pub fn validate(cfg: *const DeviceConfig) !void {
             }
         }
 
-        if (report.match) |m| {
-            if (m.offset < 0) return error.InvalidConfig;
-            for (m.expect) |byte| {
-                if (byte < 0 or byte > 255) return error.InvalidConfig;
+        if (report.match) |ms| {
+            if (ms.len == 0) return error.InvalidConfig;
+            for (ms) |m| {
+                if (m.offset < 0) return error.InvalidConfig;
+                for (m.expect) |byte| {
+                    if (byte < 0 or byte > 255) return error.InvalidConfig;
+                }
+                if (m.offset + @as(i64, @intCast(m.expect.len)) > report.size) return error.InvalidConfig;
             }
-            if (m.offset + @as(i64, @intCast(m.expect.len)) > report.size) return error.InvalidConfig;
         }
 
         if (report.checksum) |cs| {
@@ -2770,8 +2811,8 @@ test "device: dualsense.toml report field count" {
     const fields = cfg.report[0].fields orelse return error.NoFields;
     // left_x, left_y, right_x, right_y, lt, rt,
     // gyro_x, gyro_y, gyro_z, accel_x, accel_y, accel_z,
-    // sensor_timestamp, touch0_contact, touch1_contact, battery_level = 16
-    try std.testing.expectEqual(@as(usize, 16), fields.map.count());
+    // sensor_timestamp, touch0_contact, touch1_contact, battery_level, dpad = 17
+    try std.testing.expectEqual(@as(usize, 17), fields.map.count());
 }
 
 test "device: dualsense.toml commands count" {
@@ -4685,4 +4726,54 @@ test "device: [device.probe] parses and is validated" {
     const bad_cmd = try std.mem.replaceOwned(u8, allocator, base, "command = \"05 ec 00\"", "command = \"05 e\"");
     defer allocator.free(bad_cmd);
     try std.testing.expectError(error.InvalidConfig, parseString(allocator, bad_cmd));
+}
+
+const match_form_head =
+    \\[device]
+    \\name = "T"
+    \\vid = 1
+    \\pid = 2
+    \\[[device.interface]]
+    \\id = 0
+    \\class = "hid"
+    \\[[report]]
+    \\name = "r"
+    \\interface = 0
+    \\size = 8
+    \\
+;
+
+fn parseMatchForm(allocator: std.mem.Allocator, body: []const u8) !ParseResult {
+    const src = try std.mem.concat(allocator, u8, &.{ match_form_head, body });
+    defer allocator.free(src);
+    return parseString(allocator, src);
+}
+
+test "device: report.match accepts a single table or an array" {
+    const allocator = std.testing.allocator;
+    const single = try parseMatchForm(allocator, "[report.match]\noffset = 1\nexpect = [0x10]\n[report.fields]\nlt = { offset = 2, type = \"u8\" }\n");
+    defer single.deinit();
+    const sm = single.value.report[0].match.?;
+    try std.testing.expectEqual(@as(usize, 1), sm.len);
+    try std.testing.expectEqual(@as(i64, 1), sm[0].offset);
+    try std.testing.expect(single.value.report[0].fields != null);
+
+    const arr = try parseMatchForm(allocator, "match = [{ offset = 0, expect = [0x10] }, { offset = 3, expect = [0x3c, 0xe0] }]\n[report.fields]\nlt = { offset = 2, type = \"u8\" }\n");
+    defer arr.deinit();
+    const am = arr.value.report[0].match.?;
+    try std.testing.expectEqual(@as(usize, 2), am.len);
+    try std.testing.expectEqualSlices(i64, &.{ 0x3c, 0xe0 }, am[1].expect);
+    try std.testing.expect(arr.value.report[0].fields != null);
+
+    const none = try parseMatchForm(allocator, "");
+    defer none.deinit();
+    try std.testing.expect(none.value.report[0].match == null);
+}
+
+test "device: report.match validation applies to every array element" {
+    const allocator = std.testing.allocator;
+    try std.testing.expectError(error.InvalidConfig, parseMatchForm(allocator, "match = []\n"));
+    try std.testing.expectError(error.InvalidConfig, parseMatchForm(allocator, "match = [{ offset = 0, expect = [0x10] }, { offset = -1, expect = [1] }]\n"));
+    try std.testing.expectError(error.InvalidConfig, parseMatchForm(allocator, "match = [{ offset = 0, expect = [0x10] }, { offset = 0, expect = [256] }]\n"));
+    try std.testing.expectError(error.InvalidConfig, parseMatchForm(allocator, "match = [{ offset = 0, expect = [0x10] }, { offset = 7, expect = [1, 2] }]\n"));
 }

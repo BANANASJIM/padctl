@@ -108,6 +108,20 @@ Disambiguates reports when multiple share an interface.
 | `offset` | integer | Byte position to inspect |
 | `expect` | integer[] | Expected bytes at that offset |
 
+`match` is either one table or an array of them. With an array, every element must match (AND); separate `[[report]]` entries remain alternatives (OR). The array may be written inline or as `[[report.match]]` (array of tables), which is the same AND form.
+
+```toml
+# single condition
+[report.match]
+offset = 0
+expect = [0x01]
+
+# several conditions, all required
+match = [{ offset = 0, expect = [0x10] }, { offset = 3, expect = [0x3c, 0xe0] }]
+```
+
+The array form is a `match = [...]` key written directly under `[[report]]`, before any sub-table such as `[report.fields]`. An empty array is rejected.
+
 ### `[report.fields]`
 
 Inline table mapping field names to their layout:
@@ -189,6 +203,15 @@ dpad = { offset = 9, type = "u8" }
 
 When the hat occupies part of a byte, declare it with `bits` instead — a hat in
 the high nibble of byte 9 is `dpad = { bits = [9, 4, 4] }`.
+
+Some firmware numbers its hat from 1 (0 neutral, 1 up, 2 up + right, ... 8 up + left).
+A `scale` transform runs before the hat is decoded and computes `v * (b - a) / full_scale + a`,
+so `scale(-1, 254)` on a `u8` field (or `scale(-1, 14)` on a 4-bit `bits` field) subtracts exactly 1:
+neutral becomes negative, which decodes as neutral, and 1..8 become 0..7.
+
+```toml
+dpad = { bits = [5, 0, 4], transform = "scale(-1, 14)" }
+```
 
 > **Exclusive with DPad\* buttons:** a device declares its d-pad *either* as a
 > `dpad` hat field *or* as `DPadUp` / `DPadDown` / `DPadLeft` / `DPadRight`
@@ -291,6 +314,16 @@ template = "02 01 00 {weak:u8} {strong:u8} 00 ..."
 STOP commands remain immediate so a throttled PLAY cannot leave a motor
 running. Once the last successful physical state is already identical,
 including zero, padctl suppresses the redundant write.
+
+### LED Command
+
+A device supports mapping-driven LED colour when it declares `[commands.led]` with `{r:u8}`, `{g:u8}` and `{b:u8}` placeholders. Devices without it ignore `[led]` in a mapping (one warning at load).
+
+```toml
+[commands.led]
+interface = 3
+template = "02 00 04 ... {r:u8} {g:u8} {b:u8} ..."
+```
 
 ### Adaptive Trigger Commands
 
