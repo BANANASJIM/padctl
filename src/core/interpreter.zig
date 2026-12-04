@@ -372,9 +372,7 @@ fn compileReport(report: *const ReportConfig) CompiledReport {
     };
 
     if (report.sequence) |sq| {
-        if (sq.offset >= 0 and sq.size >= 1 and sq.size <= 8) {
-            cr.sequence = .{ .offset = @intCast(sq.offset), .size = @intCast(sq.size) };
-        }
+        cr.sequence = .{ .offset = @intCast(sq.offset), .size = @intCast(sq.size) };
     }
 
     if (report.checksum) |cs| {

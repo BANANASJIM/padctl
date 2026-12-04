@@ -719,7 +719,6 @@ pub const EventLoop = struct {
         now: i128,
     ) sequence_gate.Verdict {
         const sq = cr.sequence orelse return .fresh;
-        if (sq.offset + sq.size > raw.len) return .fresh;
         const idx = interp.reportIndex(cr);
         const verdict = self.sequence_gate.observe(idx, raw[sq.offset..][0..sq.size], now);
         if (verdict == .release) {
@@ -736,8 +735,8 @@ pub const EventLoop = struct {
             .it_interval = .{ .sec = 0, .nsec = 0 },
             .it_value = .{ .sec = @divTrunc(clamped, std.time.ns_per_s), .nsec = @rem(clamped, std.time.ns_per_s) },
         };
-        _ = linux.timerfd_settime(self.sequence_timer_fd, .{}, &spec, null);
-        self.sequence_timer_armed = true;
+        if (linux.E.init(linux.timerfd_settime(self.sequence_timer_fd, .{}, &spec, null)) == .SUCCESS)
+            self.sequence_timer_armed = true;
     }
 
     fn disarmSequenceTimer(self: *EventLoop) void {
@@ -755,6 +754,7 @@ pub const EventLoop = struct {
         if (ex.next_ns) |n| self.armSequenceTimer(n);
         if (!ex.release) return;
         if (ctx.generic_state) |gs| {
+            // Zero every value, as quiesceOutputs does for generic devices.
             @memset(gs.values[0..gs.count], 0);
             if (ctx.generic_output) |go| go.emitGeneric(gs) catch {};
         } else {
@@ -1161,6 +1161,7 @@ pub const EventLoop = struct {
                                 const verdict = self.gateSequence(ctx.interpreter, cr, buf[0..n], now);
                                 if (verdict == .drop) continue;
                                 if (verdict == .release) {
+                                    // Zero every value, as quiesceOutputs does for generic devices.
                                     @memset(gs.values[0..gs.count], 0);
                                 } else {
                                     generic.extractGenericFields(gs, buf[0..n]);
@@ -2340,10 +2341,12 @@ test "event_loop: rebind forgets the sequence baseline" {
     var loop = try runSequenceFrames(&frames, null, &out, 20);
     defer loop.deinit();
     try testing.expect(loop.sequence_gate.slots[0].has_baseline);
+    try testing.expect(loop.sequence_timer_armed);
     var none = [_]DeviceIO{};
     loop.device_count = 0;
     try loop.rebindDevices(&none);
     try testing.expect(!loop.sequence_gate.slots[0].has_baseline);
+    try testing.expect(!loop.sequence_timer_armed);
 }
 
 test "event_loop: silence past the threshold releases through the timer" {
