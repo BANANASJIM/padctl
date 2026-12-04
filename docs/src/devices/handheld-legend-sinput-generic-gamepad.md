@@ -34,8 +34,8 @@ Match: byte[0] = `0x01`
 | `gyro_z` | 33 | `i16le` | — |
 | `gyro_y` | 31 | `i16le` | — |
 | `left_x` | 7 | `i16le` | — |
-| `rt` | 17 | `i16le` | scale(128, 256), clamp(0, 255) |
-| `lt` | 15 | `i16le` | scale(128, 256), clamp(0, 255) |
+| `rt` | 17 | `i16le` | scale(128, 256) |
+| `lt` | 15 | `i16le` | scale(128, 256) |
 | `right_x` | 11 | `i16le` | — |
 
 ### Button Map

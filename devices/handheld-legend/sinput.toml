@@ -54,8 +54,8 @@ left_x  = { offset = 7,  type = "i16le" }
 left_y  = { offset = 9,  type = "i16le" }
 right_x = { offset = 11, type = "i16le" }
 right_y = { offset = 13, type = "i16le" }
-lt      = { offset = 15, type = "i16le", transform = "scale(128, 256), clamp(0, 255)" }
-rt      = { offset = 17, type = "i16le", transform = "scale(128, 256), clamp(0, 255)" }
+lt      = { offset = 15, type = "i16le", transform = "scale(128, 256)" }
+rt      = { offset = 17, type = "i16le", transform = "scale(128, 256)" }
 accel_x = { offset = 23, type = "i16le" }
 accel_y = { offset = 25, type = "i16le" }
 accel_z = { offset = 27, type = "i16le" }
@@ -65,6 +65,8 @@ gyro_z  = { offset = 33, type = "i16le" }
 
 # bytes 3..5: south east west north, d-pad up down left right | LS RS LB RB LT RT grip1 L R |
 # Start Select Guide Share grip2 L R, touchpad 1 click, touchpad 2 click (unmapped)
+# Face buttons follow SDL_gamepad.c's a/b/x/y = South/East/West/North order (bits 0..3); do not swap
+# A/B because of the SINPUT_BUTTON_IDX_EAST define name in SDL_hidapi_sinput.c.
 [report.button_group]
 source = { offset = 3, size = 3 }
 map = { A = 0, B = 1, X = 2, Y = 3, DPadUp = 4, DPadDown = 5, DPadLeft = 6, DPadRight = 7, LS = 8, RS = 9, LB = 10, RB = 11, LT = 12, RT = 13, Paddle1 = 14, Paddle2 = 15, Start = 16, Select = 17, Home = 18, Capture = 19, Paddle3 = 20, Paddle4 = 21, TouchPad = 22 }
