@@ -29,6 +29,7 @@
   - [Razer Raiju V3 Pro (PS5 mode)](devices/razer-razer-raiju-v3-pro-ps5-mode.md)
   - [Razer Wolverine V2 Pro (PS5)](devices/razer-razer-wolverine-v2-pro-ps5.md)
   - [SCUF Envision Pro V2](devices/scuf-scuf-envision-pro-v2.md)
+  - [SInput Generic Gamepad](devices/handheld-legend-sinput-generic-gamepad.md)
   - [Sony DualSense](devices/sony-sony-dualsense.md)
   - [Sony DualShock 4](devices/sony-sony-dualshock-4.md)
   - [Sony DualShock 4 v2](devices/sony-sony-dualshock-4-v2.md)

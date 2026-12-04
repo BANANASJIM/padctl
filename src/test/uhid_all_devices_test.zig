@@ -375,7 +375,7 @@ fn verifyAgainstReference(
         // Reference produces i64; production saturates to i16/u8/etc.
         // Apply the same saturation the production code would.
         const expected = switch (r.tag) {
-            .lt, .rt => @as(i64, @as(u8, @intCast(r.val & 0xff))),
+            .lt, .rt => std.math.clamp(r.val, 0, std.math.maxInt(u8)),
             .battery_level => @as(i64, @as(u8, @intCast(r.val & 0xff))),
             .touch0_active, .touch1_active => if (r.val != 0) @as(i64, 1) else @as(i64, 0),
             else => @as(i64, saturateCast16(r.val)),
