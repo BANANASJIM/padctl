@@ -113,6 +113,16 @@ pub fn writeAll(fd: std.posix.fd_t, s: []const u8) void {
     _ = std.posix.write(fd, s) catch {};
 }
 
+pub fn reportPathError(path: []const u8, err: anyerror) void {
+    writeAll(std.posix.STDERR_FILENO, "error: cannot write ");
+    writeAll(std.posix.STDERR_FILENO, path);
+    writeAll(std.posix.STDERR_FILENO, ": ");
+    writeAll(std.posix.STDERR_FILENO, @errorName(err));
+    writeAll(std.posix.STDERR_FILENO, "\n");
+    if (err == error.ReadOnlyFileSystem)
+        writeAll(std.posix.STDERR_FILENO, "  this path is read-only; on an immutable OS retry with --prefix /var/usrlocal\n");
+}
+
 pub fn ensureDirAll(_: std.mem.Allocator, path: []const u8) !void {
     try std.fs.cwd().makePath(path);
 }

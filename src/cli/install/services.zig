@@ -432,7 +432,10 @@ pub fn installBinaries(
 ) !void {
     const bin_padctl = try std.fmt.allocPrint(allocator, "{s}/padctl", .{plan.bin_dir});
     defer allocator.free(bin_padctl);
-    try atomicInstallBinary(allocator, self_path, bin_padctl);
+    atomicInstallBinary(allocator, self_path, bin_padctl) catch |err| {
+        plan_mod.reportPathError(bin_padctl, err);
+        return err;
+    };
     _ = std.posix.write(std.posix.STDOUT_FILENO, "  ") catch {};
     _ = std.posix.write(std.posix.STDOUT_FILENO, bin_padctl) catch {};
     _ = std.posix.write(std.posix.STDOUT_FILENO, "\n") catch {};
