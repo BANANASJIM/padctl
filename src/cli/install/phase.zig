@@ -161,10 +161,12 @@ pub fn run(allocator: std.mem.Allocator, opts: InstallOptions) !void {
 
     try migration.runLegacySystemUnitMigration(&plan);
 
-    try ensureDirAll(allocator, plan.bin_dir);
-    try ensureDirAll(allocator, plan.service_dir);
-    try ensureDirAll(allocator, plan.share_dir);
-    try ensureDirAll(allocator, plan.udev_dir);
+    for ([_][]const u8{ plan.bin_dir, plan.service_dir, plan.share_dir, plan.udev_dir }) |dir| {
+        ensureDirAll(allocator, dir) catch |err| {
+            plan_mod.reportPathError(dir, err);
+            return err;
+        };
+    }
 
     // Gate must cover root+SUDO_USER path (sudo_hop) for XDG dir seeding.
     if (plan.do_xdg_dirs) {

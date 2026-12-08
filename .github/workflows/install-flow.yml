@@ -358,6 +358,32 @@ jobs:
               bash /opt/padctl/test.sh
             '
 
+      # Some images ship /usr/local as a read-only directory rather than the
+      # /var/usrlocal symlink (#567): install must name the path, and the
+      # /var/usrlocal prefix that bazzite-setup.sh falls back to must work.
+      - name: Read-only /usr/local install test
+        run: |
+          set -euo pipefail
+          mkdir -p "$PWD/_ro_usrlocal"
+          docker run --rm \
+            -v "$PWD/_bz_stage:/opt/padctl:ro" \
+            -v "$PWD/_ro_usrlocal:/usr/local:ro" \
+            fedora:41 \
+            /bin/bash -euo pipefail -c '
+              touch /run/ostree-booted
+              cp /opt/padctl/bin/padctl /usr/bin/padctl
+              args="install --immutable --no-enable --no-start --no-user-service"
+              if padctl $args --prefix /usr/local 2>/tmp/err.log; then
+                echo "FAIL: install into read-only /usr/local succeeded"; exit 1
+              fi
+              cat /tmp/err.log
+              grep -q "cannot write /usr/local/bin: ReadOnlyFileSystem" /tmp/err.log
+              mkdir -p /var/usrlocal
+              (cd /opt/padctl && padctl $args --prefix /var/usrlocal)
+              test -x /var/usrlocal/bin/padctl
+              echo "PASS"
+            '
+
   pkg-deb-smoke:
     name: pkg / deb structure invariants
     runs-on: ubuntu-22.04

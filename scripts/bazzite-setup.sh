@@ -435,6 +435,13 @@ fi
 
 # --- 7. Install (always reinstall) ---
 info "Installing padctl..."
+if $IS_IMMUTABLE && ! sudo test -w "$PREFIX"; then
+    # Some images ship /usr/local as a read-only directory instead of a symlink to /var/usrlocal.
+    warn "$PREFIX is read-only on this image; installing to /var/usrlocal instead"
+    warn "Add /var/usrlocal/bin to PATH to run padctl from a shell"
+    PREFIX="/var/usrlocal"
+    sudo mkdir -p "$PREFIX"
+fi
 install_args=(install --prefix "$PREFIX")
 if $IS_IMMUTABLE; then
     install_args+=(--immutable)
