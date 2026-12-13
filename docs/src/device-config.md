@@ -306,10 +306,59 @@ map = { A = 5, B = 6, X = 4, Y = 7, LB = 8, RB = 9 }
 | `source.offset` | integer | Starting byte offset within the report |
 | `source.size` | integer | Group width in bytes; must be `1..=8` (the interpreter packs the group into a u64; values above 8 are skipped at parse time with a warning logged to stderr and the report group falls back to all buttons unmapped) |
 | `map` | table | `Button = bit_index`. Bit indexes must satisfy `0 <= bit_index < size * 8`. |
+| `partial` | bool | Default `false`. When `true`, this report owns only the buttons listed in `map`: every other button keeps the value an earlier report set. See below. |
 
 Button names must be valid `ButtonId` values:
 
 `A` `B` `X` `Y` `LB` `RB` `LT` `RT` `Start` `Select` `Home` `Capture` `LS` `RS` `DPadUp` `DPadDown` `DPadLeft` `DPadRight` `M1` `M2` `M3` `M4` `Paddle1` `Paddle2` `Paddle3` `Paddle4` `TouchPad` `Mic` `C` `Z` `LM` `RM` `O`
+
+#### Buttons split across several reports (`partial`)
+
+By default every report's `button_group` produces the whole button word, so a
+report that does not list a button clears it. That is right when a device has
+one report, or when several reports are alternative layouts of the same data
+(for example USB and Bluetooth), but it makes it impossible to read some buttons
+from one report and the rest from another.
+
+Setting `partial = true` makes the report own **only** the buttons in its `map`;
+the others keep the value the last report that owns them set. Any number of
+reports can be partial, as long as each button is mapped in only one of them.
+
+```toml
+# Standard report: the basic buttons, as the firmware's turbo/macro engine reports them.
+[[report]]
+name = "standard"
+interface = 0
+size = 20
+[report.match]
+offset = 0
+expect = [0x00, 0x14]
+[report.button_group]
+source = { offset = 2, size = 2 }
+partial = true
+map = { DPadUp = 0, DPadDown = 1, DPadLeft = 2, DPadRight = 3, Start = 4, Select = 5, LS = 6, RS = 7, LB = 8, RB = 9, A = 12, B = 13, X = 14, Y = 15 }
+
+# Extended report: the extra buttons only.
+[[report]]
+name = "extended"
+interface = 1
+size = 32
+[report.match]
+offset = 0
+expect = [0x5a, 0xa5, 0xef]
+[report.button_group]
+source = { offset = 11, size = 4 }
+partial = true
+map = { C = 16, Z = 17, M1 = 18, M2 = 19, M3 = 20, M4 = 21, LM = 22, RM = 23, O = 24 }
+```
+
+A `dpad` hat field in a `partial` report is owned by that report as well (its
+four `DPad*` bits).
+
+The validator warns when two partial reports map the same button (the two
+would overwrite each other), and when a report that is **not** partial shares a
+device with partial ones (it replaces the whole button word and undoes what they
+set). Configs without any `partial` report are not affected.
 
 ### `[report.checksum]`
 

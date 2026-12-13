@@ -339,6 +339,10 @@ pub const CompiledButtonGroup = struct {
     src_size: usize,
     entries: [MAX_BUTTONS]CompiledButtonEntry,
     count: u8,
+    /// `[report.button_group] partial`: the report owns only `mask` bits.
+    partial: bool = false,
+    /// Bits of the button word named in `entries`.
+    mask: u64 = 0,
 };
 
 pub const NoMatch = union(enum) {
@@ -470,8 +474,10 @@ fn compileReport(report: *const ReportConfig) CompiledReport {
                     .bit_idx = bit_idx_u6,
                 };
                 cbg.count += 1;
+                cbg.mask |= btnBit(btn_id);
             }
         }
+        cbg.partial = bg.partial;
         cr.button_group = cbg;
     }
 
@@ -620,6 +626,14 @@ fn extractAndFillCompiled(cr: *const CompiledReport, raw: []const u8, delta: *Ga
             }
         }
         delta.buttons = bits;
+        if (cbg.partial) {
+            // A hat dpad field writes the DPad* bits too, so the report owns them.
+            var owned = cbg.mask;
+            for (cr.fields[0..cr.field_count]) |*cf| {
+                if (cf.tag == .dpad) owned |= DPAD_BUTTON_MASK;
+            }
+            delta.buttons_mask = owned;
+        }
     }
 }
 
@@ -1364,6 +1378,135 @@ test "interpreter: button_group batch extraction" {
     try testing.expect(btns & (@as(u64, 1) << b_bit) == 0); // B not pressed
     try testing.expect(btns & (@as(u64, 1) << x_bit) != 0); // X pressed
     try testing.expect(btns & (@as(u64, 1) << y_bit) == 0); // Y not pressed
+}
+
+const partial_two_reports_toml =
+    \\[device]
+    \\name = "T"
+    \\vid = 1
+    \\pid = 2
+    \\[[device.interface]]
+    \\id = 0
+    \\class = "hid"
+    \\[[report]]
+    \\name = "base"
+    \\interface = 0
+    \\size = 4
+    \\[report.match]
+    \\offset = 0
+    \\expect = [0x01]
+    \\[report.button_group]
+    \\source = { offset = 1, size = 1 }
+    \\partial = true
+    \\map = { A = 0, B = 1 }
+    \\[[report]]
+    \\name = "extra"
+    \\interface = 0
+    \\size = 4
+    \\[report.match]
+    \\offset = 0
+    \\expect = [0x02]
+    \\[report.button_group]
+    \\source = { offset = 1, size = 1 }
+    \\partial = true
+    \\map = { M1 = 0, M2 = 1 }
+;
+
+test "interpreter: partial button_group sets buttons_mask to the mapped bits" {
+    const allocator = testing.allocator;
+    const parsed = try device.parseString(allocator, partial_two_reports_toml);
+    defer parsed.deinit();
+    const interp = Interpreter.init(&parsed.value);
+
+    const raw = [_]u8{ 0x01, 0x01, 0x00, 0x00 };
+    const delta = (try interp.processReport(0, &raw)) orelse return error.NoMatch;
+    const want = btnBit(.A) | btnBit(.B);
+    try testing.expectEqual(@as(?u64, want), delta.buttons_mask);
+}
+
+test "interpreter: two partial reports merge their buttons in one state" {
+    const allocator = testing.allocator;
+    const parsed = try device.parseString(allocator, partial_two_reports_toml);
+    defer parsed.deinit();
+    const interp = Interpreter.init(&parsed.value);
+
+    var gs = state.GamepadState{};
+    const base_a = [_]u8{ 0x01, 0x01, 0x00, 0x00 }; // A pressed
+    const extra_m1 = [_]u8{ 0x02, 0x01, 0x00, 0x00 }; // M1 pressed
+    const base_none = [_]u8{ 0x01, 0x00, 0x00, 0x00 }; // A released
+
+    gs.applyDelta((try interp.processReport(0, &base_a)).?);
+    gs.applyDelta((try interp.processReport(0, &extra_m1)).?);
+    // The extra report must not clear A.
+    try testing.expectEqual(btnBit(.A) | btnBit(.M1), gs.buttons);
+
+    gs.applyDelta((try interp.processReport(0, &base_none)).?);
+    // The base report releasing A must not clear M1.
+    try testing.expectEqual(btnBit(.M1), gs.buttons);
+}
+
+test "interpreter: button_group without partial leaves buttons_mask unset" {
+    const allocator = testing.allocator;
+    const toml_str =
+        \\[device]
+        \\name = "T"
+        \\vid = 1
+        \\pid = 2
+        \\[[device.interface]]
+        \\id = 0
+        \\class = "hid"
+        \\[[report]]
+        \\name = "r"
+        \\interface = 0
+        \\size = 4
+        \\[report.match]
+        \\offset = 0
+        \\expect = [0x01]
+        \\[report.button_group]
+        \\source = { offset = 1, size = 1 }
+        \\map = { A = 0 }
+    ;
+    const parsed = try device.parseString(allocator, toml_str);
+    defer parsed.deinit();
+    const interp = Interpreter.init(&parsed.value);
+
+    const raw = [_]u8{ 0x01, 0x01, 0x00, 0x00 };
+    const delta = (try interp.processReport(0, &raw)) orelse return error.NoMatch;
+    try testing.expectEqual(@as(?u64, null), delta.buttons_mask);
+}
+
+test "interpreter: partial button_group beside a dpad hat also owns the DPad bits" {
+    const allocator = testing.allocator;
+    const toml_str =
+        \\[device]
+        \\name = "T"
+        \\vid = 1
+        \\pid = 2
+        \\[[device.interface]]
+        \\id = 0
+        \\class = "hid"
+        \\[[report]]
+        \\name = "r"
+        \\interface = 0
+        \\size = 4
+        \\[report.match]
+        \\offset = 0
+        \\expect = [0x01]
+        \\[report.fields]
+        \\dpad = { offset = 2, type = "u8" }
+        \\[report.button_group]
+        \\source = { offset = 1, size = 1 }
+        \\partial = true
+        \\map = { A = 0 }
+    ;
+    const parsed = try device.parseString(allocator, toml_str);
+    defer parsed.deinit();
+    const interp = Interpreter.init(&parsed.value);
+
+    const raw = [_]u8{ 0x01, 0x00, 0x00, 0x00 };
+    const delta = (try interp.processReport(0, &raw)) orelse return error.NoMatch;
+    const mask = delta.buttons_mask orelse return error.NoMask;
+    try testing.expectEqual(btnBit(.A) | DPAD_BUTTON_MASK, mask);
 }
 
 test "interpreter: button_group accepts bit_idx >= 32 (Steam Deck L4/R4)" {
