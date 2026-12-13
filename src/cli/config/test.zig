@@ -441,6 +441,12 @@ test "formatReport: appends remap hint" {
     try testing.expectEqualStrings("report[1B]: ff  BTN_SOUTH -> KEY_A\n", out.items);
 }
 
+fn vader5StandardReport() [20]u8 {
+    var raw = [_]u8{0} ** 20;
+    raw[1] = 0x14;
+    return raw;
+}
+
 fn vader5Report() [32]u8 {
     var raw = [_]u8{0} ** 32;
     raw[0] = 0x5a;
@@ -481,15 +487,16 @@ test "decode: multiple buttons in enum order" {
     const parsed = try device_mod.parseFile(allocator, "devices/flydigi/vader5.toml");
     defer parsed.deinit();
     const interp = interpreter_mod.Interpreter.init(&parsed.value);
-    var dec = Decoder{ .interp = &interp, .interface_id = 1 };
+    var dec = Decoder{ .interp = &interp, .interface_id = 0 };
 
     var out: std.ArrayList(u8) = .{};
     defer out.deinit(allocator);
     const w = out.writer(allocator);
 
-    // A = bit 4, B = bit 5 (byte 11)
-    var raw = vader5Report();
-    raw[11] = 0x30;
+    // The basic buttons come from the standard report on IF0:
+    // A = bit 12, B = bit 13 (byte 3)
+    var raw = vader5StandardReport();
+    raw[3] = 0x30;
     try dec.feed(w, &raw);
     try testing.expectEqualStrings("A down\nB down\n", out.items);
 }
@@ -523,26 +530,27 @@ test "decode: dpad button bits print the derived DPadX/DPadY axes" {
     const parsed = try device_mod.parseFile(allocator, "devices/flydigi/vader5.toml");
     defer parsed.deinit();
     const interp = interpreter_mod.Interpreter.init(&parsed.value);
-    var dec = Decoder{ .interp = &interp, .interface_id = 1 };
+    var dec = Decoder{ .interp = &interp, .interface_id = 0 };
 
     var out: std.ArrayList(u8) = .{};
     defer out.deinit(allocator);
     const w = out.writer(allocator);
 
-    // DPadUp = button_group bit 0 → byte 11, bit 0
-    var raw = vader5Report();
-    raw[11] = 0x01;
+    // The dpad comes from the standard report on IF0.
+    // DPadUp = button_group bit 0 → byte 2, bit 0
+    var raw = vader5StandardReport();
+    raw[2] = 0x01;
     try dec.feed(w, &raw);
     try testing.expectEqualStrings("DPadUp down\nDPadY=-1\n", out.items);
 
-    // DPadRight = bit 1: the axes follow the bits on every frame
+    // DPadRight = bit 3: the axes follow the bits on every frame
     out.clearRetainingCapacity();
-    raw[11] = 0x02;
+    raw[2] = 0x08;
     try dec.feed(w, &raw);
     try testing.expectEqualStrings("DPadUp up\nDPadRight down\nDPadX=1\nDPadY=0\n", out.items);
 
     out.clearRetainingCapacity();
-    raw[11] = 0;
+    raw[2] = 0;
     try dec.feed(w, &raw);
     try testing.expectEqualStrings("DPadRight up\nDPadX=0\n", out.items);
 }
@@ -559,10 +567,10 @@ test "decode: buttons and axes in one report" {
     const w = out.writer(allocator);
 
     var raw = vader5Report();
-    raw[11] = 0x10; // A
+    raw[13] = 0x04; // M1
     raw[16] = 200; // rt
     try dec.feed(w, &raw);
-    try testing.expectEqualStrings("A down\nRT=200\n", out.items);
+    try testing.expectEqualStrings("M1 down\nRT=200\n", out.items);
 }
 
 test "decode: unmatched report falls back to raw hex" {

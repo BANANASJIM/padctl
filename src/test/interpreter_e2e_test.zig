@@ -48,16 +48,21 @@ test "interpreter_e2e: Vader5 IF1 — load from file and process" {
     defer parsed.deinit();
     const interp = Interpreter.init(&parsed.value);
 
-    const raw = makeIf1Sample();
+    var raw = makeIf1Sample();
+    raw[13] = 0x01; // C = bit 16
     const delta = (try interp.processReport(1, &raw)) orelse return error.NoMatch;
 
     try testing.expectEqual(@as(?i16, 1000), delta.ax);
     try testing.expectEqual(@as(?i16, 500), delta.ay);
     try testing.expectEqual(@as(?u8, 128), delta.lt);
 
+    // The extended report owns the extra buttons: C is read, A (raw bit set in
+    // makeIf1Sample) belongs to the standard report and is not.
     const btns = delta.buttons orelse return error.NoBtns;
     const a_bit: u6 = @intCast(@intFromEnum(ButtonId.A));
-    try testing.expect(btns & (@as(u64, 1) << a_bit) != 0);
+    const c_bit: u6 = @intCast(@intFromEnum(ButtonId.C));
+    try testing.expect(btns & (@as(u64, 1) << c_bit) != 0);
+    try testing.expect(btns & (@as(u64, 1) << a_bit) == 0);
 }
 
 test "interpreter_e2e: Vader5 IF1 — checksum mismatch suppresses emit" {
@@ -142,6 +147,13 @@ fn makeVader5ButtonFrame(buttons: u32) [32]u8 {
     raw[1] = 0xa5;
     raw[2] = 0xef;
     std.mem.writeInt(u32, raw[11..15], buttons, .little);
+    return raw;
+}
+
+fn makeVader5StandardFrame(buttons: u16) [20]u8 {
+    var raw = [_]u8{0} ** 20;
+    raw[1] = 0x14;
+    std.mem.writeInt(u16, raw[2..4], buttons, .little);
     return raw;
 }
 
@@ -332,13 +344,19 @@ test "EventLoop diagnostics issue 492: Vader5 LS and RS gesture taps keep full o
     padctl_log.setEnabled(true);
     defer padctl_log.setEnabled(false);
 
+    // Vader 5 Pro opens two interfaces: IF1 (extended report, devices[0]) and IF0
+    // (standard XInput report, devices[1]). LS and RS come from the standard one.
     var stream = try StreamingDeviceIO.init();
     defer stream.deinit();
     const dev = stream.deviceIO();
+    var std_stream = try StreamingDeviceIO.init();
+    defer std_stream.deinit();
+    const std_dev = std_stream.deviceIO();
 
     var loop = try EventLoop.initManaged();
     defer loop.deinit();
     try loop.addDevice(dev);
+    try loop.addDevice(std_dev);
 
     const parsed_device = try device_mod.parseFile(allocator, "devices/flydigi/vader5.toml");
     defer parsed_device.deinit();
@@ -356,7 +374,7 @@ test "EventLoop diagnostics issue 492: Vader5 LS and RS gesture taps keep full o
     var out = GestureEdgeOutput.init(allocator);
     defer out.deinit();
 
-    var devs = [_]DeviceIO{dev};
+    var devs = [_]DeviceIO{ dev, std_dev };
     const RunCtx = struct {
         loop: *EventLoop,
         elc: EventLoopContext,
@@ -392,23 +410,23 @@ test "EventLoop diagnostics issue 492: Vader5 LS and RS gesture taps keep full o
     }
     try testing.expect(@atomicLoad(bool, &loop.running, .acquire));
 
-    const ls_raw_bit: u32 = @as(u32, 1) << 14;
-    const rs_raw_bit: u32 = @as(u32, 1) << 15;
-    const idle = makeVader5ButtonFrame(0);
-    const ls_down = makeVader5ButtonFrame(ls_raw_bit);
-    const rs_down = makeVader5ButtonFrame(rs_raw_bit);
+    const ls_raw_bit: u16 = @as(u16, 1) << 6;
+    const rs_raw_bit: u16 = @as(u16, 1) << 7;
+    const idle = makeVader5StandardFrame(0);
+    const ls_down = makeVader5StandardFrame(ls_raw_bit);
+    const rs_down = makeVader5StandardFrame(rs_raw_bit);
     const ls_mask = @as(u64, 1) << @intFromEnum(ButtonId.LS);
     const rs_mask = @as(u64, 1) << @intFromEnum(ButtonId.RS);
 
-    try stream.send(&ls_down);
-    try waitForFrames(&stream, 1);
-    try stream.send(&idle);
-    try waitForFrames(&stream, 2);
+    try std_stream.send(&ls_down);
+    try waitForFrames(&std_stream, 1);
+    try std_stream.send(&idle);
+    try waitForFrames(&std_stream, 2);
     try waitForGestureEdges(&out, ls_mask);
-    try stream.send(&rs_down);
-    try waitForFrames(&stream, 3);
-    try stream.send(&idle);
-    try waitForFrames(&stream, 4);
+    try std_stream.send(&rs_down);
+    try waitForFrames(&std_stream, 3);
+    try std_stream.send(&idle);
+    try waitForFrames(&std_stream, 4);
     try waitForGestureEdges(&out, rs_mask);
 
     loop.stop();

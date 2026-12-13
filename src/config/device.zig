@@ -1618,8 +1618,14 @@ test "device: load flydigi/vader5.toml succeeds" {
     try std.testing.expectEqualStrings("Flydigi Vader 5 Pro", cfg.device.name);
     try std.testing.expectEqual(@as(i64, 0x37d7), cfg.device.vid);
     try std.testing.expectEqual(@as(i64, 0x2401), cfg.device.pid);
-    try std.testing.expectEqual(@as(usize, 1), cfg.report.len);
+    try std.testing.expectEqual(@as(usize, 2), cfg.report.len);
     try std.testing.expectEqualStrings("extended", cfg.report[0].name);
+    try std.testing.expectEqualStrings("standard", cfg.report[1].name);
+    // The standard XInput report owns the basic buttons (that is where the
+    // firmware's turbo shows up), the extended one only the extras; neither
+    // report may replace the other's bits.
+    try std.testing.expect(cfg.report[0].button_group.?.partial);
+    try std.testing.expect(cfg.report[1].button_group.?.partial);
     try std.testing.expectEqual(
         @as(?i64, 3),
         cfg.device.init.?.response_command_prefix_len,
@@ -2223,7 +2229,7 @@ test "device: vader5 IF1 is claimed via libusb (vendor transport)" {
     defer result.deinit();
 
     const cfg = result.value;
-    // IF1 read transport + IF0 write-only rumble + IF2/IF3 suppress-only claims.
+    // IF1 read transport + IF0 (standard report in, rumble out) + IF2/IF3 suppress-only claims.
     try std.testing.expectEqual(@as(usize, 4), cfg.device.interface.len);
     try std.testing.expectEqual(@as(usize, 2), openedInterfaceCount(&cfg));
     const if1 = cfg.device.interface[0];
@@ -2232,12 +2238,13 @@ test "device: vader5 IF1 is claimed via libusb (vendor transport)" {
     try std.testing.expectEqual(@as(i64, 0x82), if1.ep_in orelse return error.MissingEpIn);
     try std.testing.expectEqual(@as(i64, 0x06), if1.ep_out orelse return error.MissingEpOut);
 
-    // IF0 is the XInput rumble endpoint: write-only, and declared after IF1 so
-    // IF1 keeps devices[] index 0.
+    // IF0 is the XInput endpoint: the standard report comes in on EP 0x81 (where
+    // the firmware's turbo shows up) and rumble goes out on EP 0x05. It is declared
+    // after IF1 so IF1 keeps devices[] index 0.
     const if0 = cfg.device.interface[1];
     try std.testing.expectEqual(@as(i64, 0), if0.id);
     try std.testing.expectEqualStrings("vendor", if0.class);
-    try std.testing.expect(if0.ep_in == null);
+    try std.testing.expectEqual(@as(i64, 0x81), if0.ep_in orelse return error.MissingEpIn);
     try std.testing.expectEqual(@as(i64, 0x05), if0.ep_out orelse return error.MissingEpOut);
     try std.testing.expectEqual(@as(?usize, 0), deviceIndexForInterface(&cfg, 1));
     try std.testing.expectEqual(@as(?usize, 1), deviceIndexForInterface(&cfg, 0));
