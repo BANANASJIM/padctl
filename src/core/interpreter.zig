@@ -745,8 +745,10 @@ fn makeIf1Sample() [32]u8 {
     std.mem.writeInt(i16, raw[7..9], 200, .little);
     // right_y = -300 → after negate → 300
     std.mem.writeInt(i16, raw[9..11], -300, .little);
-    // button_group: A=bit4, B=bit5 → byte[11]=0x30
+    // A=bit4, B=bit5 are set too, but the standard report owns those buttons
     raw[11] = 0x30;
+    // C = bit 16, M1 = bit 18 → byte[13] = 0x05
+    raw[13] = 0x05;
     raw[15] = 128; // lt
     raw[16] = 64; // rt
     std.mem.writeInt(i16, raw[17..19], 100, .little); // gyro_x (offset 17)
@@ -777,12 +779,59 @@ test "interpreter: IF1 sample: axes, buttons, IMU" {
     try testing.expectEqual(@as(?i16, -100), delta.accel_x);
     try testing.expectEqual(@as(?i16, -200), delta.accel_y);
     try testing.expectEqual(@as(?i16, -300), delta.accel_z);
-    // A=bit4, B=bit5 both pressed
+    // The extended report owns only the extra buttons: C and M1 are pressed,
+    // A and B (raw bits set, but owned by the standard report) are not read.
     const btns = delta.buttons orelse return error.NoBtns;
-    const a_bit: u6 = @intCast(@intFromEnum(ButtonId.A));
-    const b_bit: u6 = @intCast(@intFromEnum(ButtonId.B));
-    try testing.expect(btns & (@as(u64, 1) << a_bit) != 0);
-    try testing.expect(btns & (@as(u64, 1) << b_bit) != 0);
+    try testing.expect(btns & btnBit(.C) != 0);
+    try testing.expect(btns & btnBit(.M1) != 0);
+    try testing.expectEqual(@as(u64, 0), btns & (btnBit(.A) | btnBit(.B)));
+    const mask = delta.buttons_mask orelse return error.NoMask;
+    try testing.expectEqual(@as(u64, 0), mask & (btnBit(.A) | btnBit(.B)));
+}
+
+fn makeStandardSample() [20]u8 {
+    var raw = [_]u8{0} ** 20;
+    raw[1] = 0x14;
+    // LS = bit 6 (byte 2), A = bit 12 (byte 3 bit 4)
+    raw[2] = 0x40;
+    raw[3] = 0x10;
+    return raw;
+}
+
+test "interpreter: standard report: basic buttons from IF0" {
+    const allocator = testing.allocator;
+    const parsed = try device.parseFile(allocator, "devices/flydigi/vader5.toml");
+    defer parsed.deinit();
+    const interp = Interpreter.init(&parsed.value);
+    const raw = makeStandardSample();
+    const delta = (try interp.processReport(0, &raw)) orelse return error.NoMatch;
+    const btns = delta.buttons orelse return error.NoBtns;
+    try testing.expectEqual(btnBit(.A) | btnBit(.LS), btns);
+    // It owns the basic buttons and the dpad, not the extras.
+    const mask = delta.buttons_mask orelse return error.NoMask;
+    try testing.expect(mask & btnBit(.A) != 0);
+    try testing.expect(mask & btnBit(.DPadUp) != 0);
+    try testing.expectEqual(@as(u64, 0), mask & (btnBit(.C) | btnBit(.M1) | btnBit(.Home)));
+}
+
+test "interpreter: standard and extended reports merge their buttons in one state" {
+    const allocator = testing.allocator;
+    const parsed = try device.parseFile(allocator, "devices/flydigi/vader5.toml");
+    defer parsed.deinit();
+    const interp = Interpreter.init(&parsed.value);
+
+    var gs = state.GamepadState{};
+    const standard = makeStandardSample(); // A, LS
+    const extended = makeIf1Sample(); // C, M1
+    gs.applyDelta((try interp.processReport(0, &standard)).?);
+    gs.applyDelta((try interp.processReport(1, &extended)).?);
+    // The extended report must not clear A and LS.
+    try testing.expectEqual(btnBit(.A) | btnBit(.LS) | btnBit(.C) | btnBit(.M1), gs.buttons);
+
+    // Releasing everything in the standard report must not clear C and M1.
+    const released = [_]u8{ 0x00, 0x14 } ++ [_]u8{0} ** 18;
+    gs.applyDelta((try interp.processReport(0, &released)).?);
+    try testing.expectEqual(btnBit(.C) | btnBit(.M1), gs.buttons);
 }
 
 test "interpreter: match miss: wrong magic returns null" {
