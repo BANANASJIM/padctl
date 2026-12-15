@@ -981,6 +981,9 @@ fn partialButtonGroupIssue(cfg: *const DeviceConfig) ?PartialIssue {
         const abg = a.button_group orelse continue;
         for (cfg.report[i + 1 ..]) |b| {
             const bbg = b.button_group orelse continue;
+            if (abg.partial and bbg.partial and hasDpadField(a) and hasDpadField(b)) {
+                return .{ .overlap = .{ .button = "dpad", .first = a.name, .second = b.name } };
+            }
             var it = abg.map.map.iterator();
             while (it.next()) |entry| {
                 if (bbg.map.map.contains(entry.key_ptr.*)) {
@@ -990,6 +993,11 @@ fn partialButtonGroupIssue(cfg: *const DeviceConfig) ?PartialIssue {
         }
     }
     return null;
+}
+
+fn hasDpadField(report: ReportConfig) bool {
+    const fields = report.fields orelse return false;
+    return fields.map.get("dpad") != null;
 }
 
 const DpadSplit = struct { hat: []const u8, group: []const u8 };
@@ -4640,6 +4648,93 @@ test "device: a button claimed by two partial reports is flagged as an overlap" 
         },
         .replaces => return error.WrongIssue,
     }
+}
+
+test "device: two partial reports both carrying a dpad hat are flagged as an overlap" {
+    const allocator = std.testing.allocator;
+    const toml_text = partial_test_head ++
+        \\[[report]]
+        \\name = "one"
+        \\interface = 0
+        \\size = 4
+        \\
+        \\[report.match]
+        \\offset = 0
+        \\expect = [0x01]
+        \\
+        \\[report.fields]
+        \\dpad = { offset = 2, type = "u8" }
+        \\
+        \\[report.button_group]
+        \\source = { offset = 1, size = 1 }
+        \\partial = true
+        \\map = { A = 0 }
+        \\
+        \\[[report]]
+        \\name = "two"
+        \\interface = 0
+        \\size = 4
+        \\
+        \\[report.match]
+        \\offset = 0
+        \\expect = [0x02]
+        \\
+        \\[report.fields]
+        \\dpad = { offset = 2, type = "u8" }
+        \\
+        \\[report.button_group]
+        \\source = { offset = 1, size = 1 }
+        \\partial = true
+        \\map = { B = 0 }
+    ;
+    const parsed = try parseString(allocator, toml_text);
+    defer parsed.deinit();
+
+    const issue = partialButtonGroupIssue(&parsed.value) orelse return error.OverlapNotDetected;
+    switch (issue) {
+        .overlap => |o| try std.testing.expectEqualStrings("dpad", o.button),
+        .replaces => return error.WrongIssue,
+    }
+}
+
+test "device: only one partial report carrying a dpad hat is not flagged" {
+    const allocator = std.testing.allocator;
+    const toml_text = partial_test_head ++
+        \\[[report]]
+        \\name = "one"
+        \\interface = 0
+        \\size = 4
+        \\
+        \\[report.match]
+        \\offset = 0
+        \\expect = [0x01]
+        \\
+        \\[report.fields]
+        \\dpad = { offset = 2, type = "u8" }
+        \\
+        \\[report.button_group]
+        \\source = { offset = 1, size = 1 }
+        \\partial = true
+        \\map = { A = 0 }
+        \\
+        \\[[report]]
+        \\name = "two"
+        \\interface = 0
+        \\size = 4
+        \\
+        \\[report.match]
+        \\offset = 0
+        \\expect = [0x02]
+        \\
+        \\[report.button_group]
+        \\source = { offset = 1, size = 1 }
+        \\partial = true
+        \\map = { B = 0 }
+    ;
+    const parsed = try parseString(allocator, toml_text);
+    defer parsed.deinit();
+
+    try std.testing.expect(partialButtonGroupIssue(&parsed.value) == null);
 }
 
 test "device: a report that is not partial overriding a partial one is flagged" {

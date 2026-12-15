@@ -360,6 +360,15 @@ would overwrite each other), and when a report that is **not** partial shares a
 device with partial ones (it replaces the whole button word and undoes what they
 set). Configs without any `partial` report are not affected.
 
+Two partial reports that both declare a `dpad` field are warned about too, since
+each owns the four `DPad*` bits.
+
+Known limitation: when a report with a [`sequence`](#sequence) key goes stale
+and is released, padctl emits one neutral state for the whole device (all
+buttons, sticks, triggers and the IMU), including what other, still-live
+reports set. This is meant for the whole pad disconnecting, where every report
+stops together.
+
 ### `[report.checksum]`
 
 Optional integrity check on the report.
