@@ -106,7 +106,12 @@ pub const GamepadState = struct {
         if (delta.ry) |v| self.ry = v;
         if (delta.lt) |v| self.lt = v;
         if (delta.rt) |v| self.rt = v;
-        if (delta.buttons) |v| self.buttons = v;
+        if (delta.buttons) |v| {
+            // A partial report owns only the bits in `buttons_mask`; the rest
+            // keep the value another report last set. Without a mask the whole
+            // button word is replaced, as before.
+            self.buttons = if (delta.buttons_mask) |m| (self.buttons & ~m) | (v & m) else v;
+        }
         if (delta.gyro_x) |v| self.gyro_x = v;
         if (delta.gyro_y) |v| self.gyro_y = v;
         if (delta.gyro_z) |v| self.gyro_z = v;
@@ -133,6 +138,8 @@ pub const GamepadStateDelta = struct {
     lt: ?u8 = null,
     rt: ?u8 = null,
     buttons: ?u64 = null,
+    /// Which bits of `buttons` this delta owns. Null means all of them.
+    buttons_mask: ?u64 = null,
     gyro_x: ?i16 = null,
     gyro_y: ?i16 = null,
     gyro_z: ?i16 = null,
@@ -151,6 +158,10 @@ pub const GamepadStateDelta = struct {
 pub fn generateRandomDelta(rng: std.Random) GamepadStateDelta {
     var d = GamepadStateDelta{};
     inline for (std.meta.fields(GamepadStateDelta)) |f| {
+        // A mask says which button bits a report owns; it is not state. A random
+        // one would turn replace-style deltas into partial merges that the
+        // property tests built on this generator do not model.
+        if (comptime std.mem.eql(u8, f.name, "buttons_mask")) continue;
         if (rng.boolean()) {
             const Inner = @typeInfo(f.type).optional.child;
             @field(d, f.name) = switch (Inner) {
@@ -339,4 +350,22 @@ test "state: synthesizeDpadAxes: diagonal combinations" {
         try T.expectEqual(c.dx, gs.dpad_x);
         try T.expectEqual(c.dy, gs.dpad_y);
     }
+}
+
+test "state: applyDelta: buttons_mask replaces only the owned bits" {
+    var s = GamepadState{ .buttons = 0b1010 };
+    s.applyDelta(.{ .buttons = 0b0101, .buttons_mask = 0b0011 });
+    try std.testing.expectEqual(@as(u64, 0b1001), s.buttons);
+}
+
+test "state: applyDelta: no mask still replaces the whole button word" {
+    var s = GamepadState{ .buttons = 0b1010 };
+    s.applyDelta(.{ .buttons = 0b0101 });
+    try std.testing.expectEqual(@as(u64, 0b0101), s.buttons);
+}
+
+test "state: applyDelta: a mask without buttons leaves the state alone" {
+    var s = GamepadState{ .buttons = 0b1010 };
+    s.applyDelta(.{ .buttons_mask = 0b1111 });
+    try std.testing.expectEqual(@as(u64, 0b1010), s.buttons);
 }

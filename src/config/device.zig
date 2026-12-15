@@ -131,6 +131,11 @@ pub const ButtonGroupSource = ByteRange;
 pub const ButtonGroupConfig = struct {
     source: ButtonGroupSource,
     map: toml.HashMap(i64),
+    /// When true this report owns only the buttons listed in `map`: its other
+    /// button bits keep the value another report last set. Lets a device split
+    /// its buttons across several reports. Default false: the report replaces
+    /// the whole button word.
+    partial: bool = false,
 };
 
 pub const ChecksumExpect = struct {
@@ -863,6 +868,18 @@ pub fn validate(cfg: *const DeviceConfig) !void {
             .{ cfg.device.name, split.hat, split.group },
         );
     }
+    if (partialButtonGroupIssue(cfg)) |issue| switch (issue) {
+        .overlap => |o| std.log.warn(
+            "device '{s}': button {s} is claimed by partial reports '{s}' and '{s}'; " ++
+                "two writers flicker — map each button in only one partial report",
+            .{ cfg.device.name, o.button, o.first, o.second },
+        ),
+        .replaces => |r| std.log.warn(
+            "device '{s}': report '{s}' replaces the whole button word and overrides what partial report '{s}' set; " ++
+                "mark it partial too, or give the button bits to one report",
+            .{ cfg.device.name, r.full, r.partial },
+        ),
+    };
 
     // Generic mode validation
     if (cfg.device.mode) |m| {
@@ -932,6 +949,47 @@ fn validateDpadDeclaration(cfg: *const DeviceConfig) !void {
         .{ cfg.device.name, hat, bits },
     );
     return error.InvalidConfig;
+}
+
+const PartialIssue = union(enum) {
+    overlap: struct { button: []const u8, first: []const u8, second: []const u8 },
+    replaces: struct { full: []const u8, partial: []const u8 },
+};
+
+// A `partial` button_group owns only the buttons in its `map`. A button two
+// partial reports both claim has two writers and flickers; a report that is not
+// partial replaces the whole button word, undoing what a partial one set. Both
+// load but cannot work, so they are warned about rather than rejected. Configs
+// without any partial report are never flagged.
+fn partialButtonGroupIssue(cfg: *const DeviceConfig) ?PartialIssue {
+    var first_partial: ?[]const u8 = null;
+    for (cfg.report) |report| {
+        const bg = report.button_group orelse continue;
+        if (bg.partial) {
+            first_partial = report.name;
+            break;
+        }
+    }
+    const partial_name = first_partial orelse return null;
+
+    for (cfg.report) |report| {
+        const bg = report.button_group orelse continue;
+        if (!bg.partial) return .{ .replaces = .{ .full = report.name, .partial = partial_name } };
+    }
+
+    for (cfg.report, 0..) |a, i| {
+        const abg = a.button_group orelse continue;
+        for (cfg.report[i + 1 ..]) |b| {
+            const bbg = b.button_group orelse continue;
+            var it = abg.map.map.iterator();
+            while (it.next()) |entry| {
+                if (bbg.map.map.contains(entry.key_ptr.*)) {
+                    return .{ .overlap = .{ .button = entry.key_ptr.*, .first = a.name, .second = b.name } };
+                }
+            }
+        }
+    }
+    return null;
 }
 
 const DpadSplit = struct { hat: []const u8, group: []const u8 };
@@ -4488,6 +4546,178 @@ test "device: dpad hat beside its button_group in one report is not a split" {
     defer parsed.deinit();
 
     try std.testing.expect(dpadSplitAcrossReports(&parsed.value) == null);
+}
+
+const partial_test_head =
+    \\[device]
+    \\name = "Partial Pad"
+    \\vid = 1
+    \\pid = 2
+    \\
+    \\[[device.interface]]
+    \\id = 0
+    \\class = "hid"
+    \\
+;
+
+test "device: partial reports with disjoint buttons are accepted without a warning" {
+    const allocator = std.testing.allocator;
+    const toml_text = partial_test_head ++
+        \\[[report]]
+        \\name = "base"
+        \\interface = 0
+        \\size = 4
+        \\
+        \\[report.match]
+        \\offset = 0
+        \\expect = [0x01]
+        \\
+        \\[report.button_group]
+        \\source = { offset = 1, size = 1 }
+        \\partial = true
+        \\map = { A = 0, B = 1 }
+        \\
+        \\[[report]]
+        \\name = "extra"
+        \\interface = 0
+        \\size = 4
+        \\
+        \\[report.match]
+        \\offset = 0
+        \\expect = [0x02]
+        \\
+        \\[report.button_group]
+        \\source = { offset = 1, size = 1 }
+        \\partial = true
+        \\map = { M1 = 0, M2 = 1 }
+    ;
+    const parsed = try parseString(allocator, toml_text);
+    defer parsed.deinit();
+
+    try std.testing.expect(partialButtonGroupIssue(&parsed.value) == null);
+}
+
+test "device: a button claimed by two partial reports is flagged as an overlap" {
+    const allocator = std.testing.allocator;
+    const toml_text = partial_test_head ++
+        \\[[report]]
+        \\name = "one"
+        \\interface = 0
+        \\size = 4
+        \\
+        \\[report.match]
+        \\offset = 0
+        \\expect = [0x01]
+        \\
+        \\[report.button_group]
+        \\source = { offset = 1, size = 1 }
+        \\partial = true
+        \\map = { A = 0, B = 1 }
+        \\
+        \\[[report]]
+        \\name = "two"
+        \\interface = 0
+        \\size = 4
+        \\
+        \\[report.match]
+        \\offset = 0
+        \\expect = [0x02]
+        \\
+        \\[report.button_group]
+        \\source = { offset = 1, size = 1 }
+        \\partial = true
+        \\map = { B = 0 }
+    ;
+    const parsed = try parseString(allocator, toml_text);
+    defer parsed.deinit();
+
+    const issue = partialButtonGroupIssue(&parsed.value) orelse return error.OverlapNotDetected;
+    switch (issue) {
+        .overlap => |o| {
+            try std.testing.expectEqualStrings("B", o.button);
+            try std.testing.expectEqualStrings("one", o.first);
+            try std.testing.expectEqualStrings("two", o.second);
+        },
+        .replaces => return error.WrongIssue,
+    }
+}
+
+test "device: a report that is not partial overriding a partial one is flagged" {
+    const allocator = std.testing.allocator;
+    const toml_text = partial_test_head ++
+        \\[[report]]
+        \\name = "base"
+        \\interface = 0
+        \\size = 4
+        \\
+        \\[report.match]
+        \\offset = 0
+        \\expect = [0x01]
+        \\
+        \\[report.button_group]
+        \\source = { offset = 1, size = 1 }
+        \\partial = true
+        \\map = { A = 0 }
+        \\
+        \\[[report]]
+        \\name = "full"
+        \\interface = 0
+        \\size = 4
+        \\
+        \\[report.match]
+        \\offset = 0
+        \\expect = [0x02]
+        \\
+        \\[report.button_group]
+        \\source = { offset = 1, size = 1 }
+        \\map = { M1 = 0 }
+    ;
+    const parsed = try parseString(allocator, toml_text);
+    defer parsed.deinit();
+
+    const issue = partialButtonGroupIssue(&parsed.value) orelse return error.ReplaceNotDetected;
+    switch (issue) {
+        .replaces => |r| {
+            try std.testing.expectEqualStrings("full", r.full);
+            try std.testing.expectEqualStrings("base", r.partial);
+        },
+        .overlap => return error.WrongIssue,
+    }
+}
+
+test "device: configs without any partial report are never flagged" {
+    const allocator = std.testing.allocator;
+    const toml_text = partial_test_head ++
+        \\[[report]]
+        \\name = "usb"
+        \\interface = 0
+        \\size = 4
+        \\
+        \\[report.match]
+        \\offset = 0
+        \\expect = [0x01]
+        \\
+        \\[report.button_group]
+        \\source = { offset = 1, size = 1 }
+        \\map = { A = 0 }
+        \\
+        \\[[report]]
+        \\name = "bt"
+        \\interface = 0
+        \\size = 4
+        \\
+        \\[report.match]
+        \\offset = 0
+        \\expect = [0x02]
+        \\
+        \\[report.button_group]
+        \\source = { offset = 1, size = 1 }
+        \\map = { A = 0 }
+    ;
+    const parsed = try parseString(allocator, toml_text);
+    defer parsed.deinit();
+
+    try std.testing.expect(partialButtonGroupIssue(&parsed.value) == null);
 }
 
 fn expectFaceButtonConvention(path: []const u8, out: *const OutputConfig) !void {
