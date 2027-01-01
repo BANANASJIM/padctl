@@ -165,7 +165,7 @@ For the Vader 5 Pro (its config unbinds the kernel driver), unplug and replug th
 </details>
 
 <details>
-<summary><b>Bazzite / immutable distros</b></summary>
+<summary><b>Bazzite / SteamOS / immutable distros</b></summary>
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/BANANASJIM/padctl/main/scripts/bazzite-setup.sh \

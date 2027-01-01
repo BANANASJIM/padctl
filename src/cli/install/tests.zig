@@ -3597,6 +3597,12 @@ test "install: modules-load.d content includes uhid and uinput" {
     try testing.expect(std.mem.indexOf(u8, modules_load_content, "uinput") != null);
 }
 
+test "install: atomic-update.conf.d content includes udev and modules-load" {
+    const testing = std.testing;
+    try testing.expect(std.mem.indexOf(u8, udev_mod.atomic_update_keep_content, "/etc/udev/rules.d/*padctl*.rules") != null);
+    try testing.expect(std.mem.indexOf(u8, udev_mod.atomic_update_keep_content, "/etc/modules-load.d/padctl.conf") != null);
+}
+
 test "uninstall: removes /lib/systemd/user/padctl.service on prefix=/usr" {
     const testing = std.testing;
     const allocator = testing.allocator;
@@ -4113,12 +4119,16 @@ test "uninstall: removes /etc udev rules in normal mode" {
     const etc_modules_dir = try std.fmt.allocPrint(allocator, "{s}/etc/modules-load.d", .{staging});
     defer allocator.free(etc_modules_dir);
     try ensureDirAll(allocator, etc_modules_dir);
+    const etc_atomic_dir = try std.fmt.allocPrint(allocator, "{s}/etc/atomic-update.conf.d", .{staging});
+    defer allocator.free(etc_atomic_dir);
+    try ensureDirAll(allocator, etc_atomic_dir);
 
     const seeded = [_][]const u8{
         "/etc/udev/rules.d/60-padctl.rules",
         "/etc/udev/rules.d/61-padctl-driver-block.rules",
         "/etc/udev/rules.d/90-padctl.rules",
         "/etc/modules-load.d/padctl.conf",
+        "/etc/atomic-update.conf.d/padctl.conf",
     };
     for (seeded) |suffix| {
         const path = try std.fmt.allocPrint(allocator, "{s}{s}", .{ staging, suffix });

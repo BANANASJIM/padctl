@@ -192,6 +192,9 @@ pub fn run(allocator: std.mem.Allocator, opts: InstallOptions) !void {
     try udev.cleanupLegacyUdevFiles(allocator, &plan);
     try udev.writeImuUdevRules(allocator, &plan);
     udev.writeModulesLoad(allocator, plan.opts.destdir, plan.prefix, plan.effective_immutable);
+    if (plan.effective_immutable) {
+        udev.writeSteamOsAtomicUpdateConfig(allocator, plan.opts.destdir);
+    }
 
     var installed_mappings = std.ArrayList([]const u8){};
     defer installed_mappings.deinit(allocator);
@@ -549,6 +552,7 @@ pub fn uninstall(allocator: std.mem.Allocator, opts: InstallOptions) !void {
         "/etc/udev/rules.d/90-padctl.rules",
         "/etc/udev/rules.d/99-padctl.rules",
         "/etc/modules-load.d/padctl.conf",
+        "/etc/atomic-update.conf.d/padctl.conf",
     };
     for (etc_rules) |suffix| {
         const path = try std.fmt.allocPrint(allocator, "{s}{s}", .{ destdir, suffix });

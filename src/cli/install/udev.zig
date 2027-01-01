@@ -75,6 +75,31 @@ pub fn writeImuUdevRules(allocator: std.mem.Allocator, plan: *const InstallPlan)
     _ = std.posix.write(std.posix.STDOUT_FILENO, "\n") catch {};
 }
 
+pub const atomic_update_keep_content =
+    \\# padctl SteamOS atomic-update preservation whitelist
+    \\/etc/udev/rules.d/*padctl*.rules
+    \\/etc/modules-load.d/padctl.conf
+    \\
+;
+
+pub fn writeSteamOsAtomicUpdateConfig(allocator: std.mem.Allocator, destdir: []const u8) void {
+    const dir_path = std.fmt.allocPrint(allocator, "{s}/etc/atomic-update.conf.d", .{destdir}) catch return;
+    defer allocator.free(dir_path);
+
+    ensureDirAll(allocator, dir_path) catch return;
+
+    const conf_path = std.fmt.allocPrint(allocator, "{s}/padctl.conf", .{dir_path}) catch return;
+    defer allocator.free(conf_path);
+
+    if (std.fs.createFileAbsolute(conf_path, .{ .truncate = true })) |f| {
+        defer f.close();
+        f.writeAll(atomic_update_keep_content) catch {};
+        _ = std.posix.write(std.posix.STDOUT_FILENO, "  ") catch {};
+        _ = std.posix.write(std.posix.STDOUT_FILENO, conf_path) catch {};
+        _ = std.posix.write(std.posix.STDOUT_FILENO, "\n") catch {};
+    } else |_| {}
+}
+
 pub fn writeModulesLoad(allocator: std.mem.Allocator, destdir: []const u8, prefix: []const u8, immutable: bool) void {
     const dir_path = if (immutable)
         std.fmt.allocPrint(allocator, "{s}/etc/modules-load.d", .{destdir}) catch return

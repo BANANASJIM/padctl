@@ -1,6 +1,6 @@
-# Installing padctl on Bazzite / Immutable Linux
+# Installing padctl on Bazzite / SteamOS / Immutable Linux
 
-This guide covers installing padctl on immutable Linux distributions where `/usr` is read-only (Bazzite, Fedora Atomic, Universal Blue, etc.).
+This guide covers installing padctl on immutable Linux distributions where `/usr` is read-only (Bazzite, SteamOS / Steam Deck, Fedora Atomic, Universal Blue, etc.).
 
 ## Quick Install
 
@@ -21,15 +21,17 @@ bash scripts/bazzite-setup.sh
 
 What the script does:
 
-1. **Detects** immutable OS (checks for ostree or read-only `/usr`)
+1. **Detects** immutable OS (checks for ostree, read-only `/usr`, or SteamOS)
 2. **Installs dependencies** via Homebrew (Zig compiler, libusb) — no system reboot needed
 3. **Clones and builds** padctl from source with `ReleaseSafe` optimization
 4. **Installs** the daemon, systemd service, udev rules, and reconnect scripts
-5. **Persists** the selected mapping as a device binding in `/etc/padctl/config.toml` (auto-applies on every boot)
-6. **Applies** the mapping to the current session
-7. **Verifies** the installation
+5. **Configures SteamOS atomic update preservation** (`/etc/atomic-update.conf.d/padctl.conf`) so udev rules survive SteamOS system updates
+6. **Enables user lingering** (`loginctl enable-linger`) so padctl runs seamlessly in Gaming Mode
+7. **Persists** the selected mapping as a device binding in `/etc/padctl/config.toml` (auto-applies on every boot)
+8. **Applies** the mapping to the current session
+9. **Verifies** the installation
 
-> **Tested on:** Bazzite (Fedora Atomic / ostree). Other immutable distros may work but are untested. Auto-start without an active session needs `sudo loginctl enable-linger $USER`; see [Run as Service](getting-started.md#run-as-service).
+> **Tested on:** Bazzite (Fedora Atomic / ostree) and SteamOS (Steam Deck). For Steam Deck / Gaming Mode, lingering is enabled automatically so padctl starts on boot without needing a desktop login.
 
 Safe to re-run for updates — it rebuilds and reinstalls while preserving your mapping configs in `~/.config/padctl/mappings/`.
 

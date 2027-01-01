@@ -1,5 +1,5 @@
 #!/bin/bash
-# bazzite-setup.sh — Full padctl setup for Bazzite (Fedora Atomic / ostree)
+# bazzite-setup.sh — Full padctl setup for Bazzite / SteamOS / Immutable Linux
 #
 # Installs dependencies, builds padctl, and configures the system.
 # Safe to run multiple times — idempotent for deps, always reinstalls padctl.
@@ -134,6 +134,15 @@ stop_existing_padctl_services() {
 }
 
 ensure_user_padctl_service() {
+    # On SteamOS/Gaming Mode, enable linger so the user service auto-starts and runs without desktop session
+    if command -v loginctl >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1; then
+        local user
+        user="$(id -un 2>/dev/null || true)"
+        if [[ -n "$user" ]]; then
+            sudo loginctl enable-linger "$user" >/dev/null 2>&1 || true
+        fi
+    fi
+
     if ! run_user_systemctl daemon-reload; then
         warn "Could not reload user systemd manager"
     fi
@@ -437,10 +446,14 @@ fi
 info "Installing padctl..."
 if $IS_IMMUTABLE && ! sudo test -w "$PREFIX"; then
     # Some images ship /usr/local as a read-only directory instead of a symlink to /var/usrlocal.
-    warn "$PREFIX is read-only on this image; installing to /var/usrlocal instead"
-    warn "Add /var/usrlocal/bin to PATH to run padctl from a shell"
-    PREFIX="/var/usrlocal"
-    sudo mkdir -p "$PREFIX"
+    if [[ -d "/var/usrlocal" ]] || sudo mkdir -p "/var/usrlocal" 2>/dev/null; then
+        warn "$PREFIX is read-only on this image; installing to /var/usrlocal instead"
+        warn "Add /var/usrlocal/bin to PATH to run padctl from a shell"
+        PREFIX="/var/usrlocal"
+    else
+        warn "$PREFIX is read-only and /var/usrlocal unavailable; installing binaries to $HOME/.local"
+        PREFIX="$HOME/.local"
+    fi
 fi
 install_args=(install --prefix "$PREFIX")
 if $IS_IMMUTABLE; then
