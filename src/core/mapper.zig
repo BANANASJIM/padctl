@@ -70,8 +70,10 @@ const AuxDownTarget = union(enum) {
 };
 
 const AUX_TAP_RELEASE_DELAY_NS: i128 = 30 * std.time.ns_per_ms;
-const GAMEPAD_GESTURE_TAP_RELEASE_DELAY_NS: i128 = 120 * std.time.ns_per_ms;
+const GAMEPAD_TAP_RELEASE_DELAY_NS: i128 = 120 * std.time.ns_per_ms;
+const MACRO_GAMEPAD_TAP_RELEASE_DELAY_NS: i128 = 30 * std.time.ns_per_ms;
 const AUX_TAP_RELEASE_TOKEN_SLOTS = BUTTON_COUNT;
+const MACRO_GAMEPAD_TAP_TOKEN_SLOTS = 32;
 const GESTURE_TOKEN_SLOTS = gesture_mod.GESTURE_SLOTS * 2;
 
 const AuxTapReleaseTokenEntry = struct {
@@ -117,28 +119,30 @@ const AuxTapReleaseTokenTable = struct {
     }
 };
 
-const GestureGamepadTapReleaseTokenEntry = struct {
+const SourceGamepadTapReleaseTokenEntry = struct {
     token: u32,
     mask: u64,
 };
 
-const GestureGamepadTapReleaseTokenTable = struct {
-    // One live tap per physical source.  Indexing by source preserves overlapping
-    // taps that happen to target the same virtual button.
-    entries: [BUTTON_COUNT]?GestureGamepadTapReleaseTokenEntry =
-        [_]?GestureGamepadTapReleaseTokenEntry{null} ** BUTTON_COUNT,
+const SourceGamepadTapReleaseTokenTable = struct {
+    // One live tap per physical source (gesture or hold-layer trigger).
+    // Indexing by source preserves overlapping taps that target the same
+    // virtual button while allowing re-pressing the source to cancel its
+    // prior pulse immediately.
+    entries: [BUTTON_COUNT]?SourceGamepadTapReleaseTokenEntry =
+        [_]?SourceGamepadTapReleaseTokenEntry{null} ** BUTTON_COUNT,
 
     fn replaceSource(
-        self: *GestureGamepadTapReleaseTokenTable,
+        self: *SourceGamepadTapReleaseTokenTable,
         src_idx: u6,
-        entry: GestureGamepadTapReleaseTokenEntry,
-    ) ?GestureGamepadTapReleaseTokenEntry {
+        entry: SourceGamepadTapReleaseTokenEntry,
+    ) ?SourceGamepadTapReleaseTokenEntry {
         const prior = self.entries[src_idx];
         self.entries[src_idx] = entry;
         return prior;
     }
 
-    fn take(self: *GestureGamepadTapReleaseTokenTable, token: u32) ?GestureGamepadTapReleaseTokenEntry {
+    fn take(self: *SourceGamepadTapReleaseTokenTable, token: u32) ?SourceGamepadTapReleaseTokenEntry {
         for (&self.entries) |*e| {
             if (e.*) |v| {
                 if (v.token == token) {
@@ -150,13 +154,13 @@ const GestureGamepadTapReleaseTokenTable = struct {
         return null;
     }
 
-    fn takeSource(self: *GestureGamepadTapReleaseTokenTable, src_idx: u6) ?GestureGamepadTapReleaseTokenEntry {
+    fn takeSource(self: *SourceGamepadTapReleaseTokenTable, src_idx: u6) ?SourceGamepadTapReleaseTokenEntry {
         const prior = self.entries[src_idx];
         self.entries[src_idx] = null;
         return prior;
     }
 
-    fn activeMask(self: *const GestureGamepadTapReleaseTokenTable) u64 {
+    fn activeMask(self: *const SourceGamepadTapReleaseTokenTable) u64 {
         var mask: u64 = 0;
         for (self.entries) |entry| {
             if (entry) |e| mask |= e.mask;
@@ -164,8 +168,110 @@ const GestureGamepadTapReleaseTokenTable = struct {
         return mask;
     }
 
-    fn clear(self: *GestureGamepadTapReleaseTokenTable) void {
-        self.entries = [_]?GestureGamepadTapReleaseTokenEntry{null} ** BUTTON_COUNT;
+    fn clear(self: *SourceGamepadTapReleaseTokenTable) void {
+        self.entries = [_]?SourceGamepadTapReleaseTokenEntry{null} ** BUTTON_COUNT;
+    }
+};
+
+const MacroGamepadTapReleaseTokenEntry = struct {
+    token: u32,
+    mask: u64,
+    // Timer token of the still-active MacroPlayer that emitted this tap, or
+    // null once that macro has completed so layer transitions cancel only
+    // in-flight macros' taps.
+    owner_macro_token: ?u32,
+};
+
+const MacroGamepadTapReleaseTokenTable = struct {
+    entries: [MACRO_GAMEPAD_TAP_TOKEN_SLOTS]?MacroGamepadTapReleaseTokenEntry =
+        [_]?MacroGamepadTapReleaseTokenEntry{null} ** MACRO_GAMEPAD_TAP_TOKEN_SLOTS,
+
+    const PutResult = union(enum) {
+        inserted,
+        replaced: u32,
+        full,
+    };
+
+    fn canPutOrReplaceSame(
+        self: *const MacroGamepadTapReleaseTokenTable,
+        owner_macro_token: ?u32,
+        mask: u64,
+    ) bool {
+        for (self.entries) |entry| {
+            const v = entry orelse return true;
+            if (v.owner_macro_token == owner_macro_token and v.mask == mask) return true;
+        }
+        return false;
+    }
+
+    fn putOrReplaceSame(
+        self: *MacroGamepadTapReleaseTokenTable,
+        entry: MacroGamepadTapReleaseTokenEntry,
+    ) PutResult {
+        for (&self.entries) |*e| {
+            if (e.*) |v| {
+                if (v.owner_macro_token == entry.owner_macro_token and v.mask == entry.mask) {
+                    const prior_token = v.token;
+                    e.* = entry;
+                    return .{ .replaced = prior_token };
+                }
+            }
+        }
+        for (&self.entries) |*e| {
+            if (e.* == null) {
+                e.* = entry;
+                return .inserted;
+            }
+        }
+        return .full;
+    }
+
+    fn take(self: *MacroGamepadTapReleaseTokenTable, token: u32) ?MacroGamepadTapReleaseTokenEntry {
+        for (&self.entries) |*e| {
+            if (e.*) |v| {
+                if (v.token == token) {
+                    e.* = null;
+                    return v;
+                }
+            }
+        }
+        return null;
+    }
+
+    fn detachOwner(self: *MacroGamepadTapReleaseTokenTable, owner_macro_token: u32) void {
+        for (&self.entries) |*e| {
+            if (e.*) |*v| {
+                if (v.owner_macro_token == owner_macro_token) v.owner_macro_token = null;
+            }
+        }
+    }
+
+    fn cancelOwner(
+        self: *MacroGamepadTapReleaseTokenTable,
+        owner_macro_token: u32,
+        timer_queue: *TimerQueue,
+        now_ns: i128,
+    ) void {
+        for (&self.entries) |*e| {
+            if (e.*) |v| {
+                if (v.owner_macro_token == owner_macro_token) {
+                    timer_queue.cancel(v.token, now_ns);
+                    e.* = null;
+                }
+            }
+        }
+    }
+
+    fn activeMask(self: *const MacroGamepadTapReleaseTokenTable) u64 {
+        var mask: u64 = 0;
+        for (self.entries) |entry| {
+            if (entry) |e| mask |= e.mask;
+        }
+        return mask;
+    }
+
+    fn clear(self: *MacroGamepadTapReleaseTokenTable) void {
+        self.entries = [_]?MacroGamepadTapReleaseTokenEntry{null} ** MACRO_GAMEPAD_TAP_TOKEN_SLOTS;
     }
 };
 
@@ -242,13 +348,9 @@ pub const Mapper = struct {
     seeded_buttons: u64,
     aux_down_targets: [BUTTON_COUNT]?AuxDownTarget,
     gesture_aux_down_targets: [BUTTON_COUNT]?AuxDownTarget,
-    pending_tap_release: ?u64,
     aux_tap_release_tokens: AuxTapReleaseTokenTable,
-    gesture_gamepad_tap_release_tokens: GestureGamepadTapReleaseTokenTable,
-    // Gamepad-button taps emitted by macro timer expiry need one apply() cycle
-    // to reach output before pending_tap_release fires; staged here, promoted
-    // to injected+pending_tap_release at the next apply.
-    macro_timer_tap_pending: u64,
+    source_gamepad_tap_release_tokens: SourceGamepadTapReleaseTokenTable,
+    macro_gamepad_tap_release_tokens: MacroGamepadTapReleaseTokenTable,
     gesture_engine: gesture_mod.GestureEngine,
     gesture_tokens: GestureTokenTable,
     // Gamepad bits held by an active gesture hold leg; re-asserted each frame
@@ -316,10 +418,9 @@ pub const Mapper = struct {
             .seeded_buttons = 0,
             .aux_down_targets = [_]?AuxDownTarget{null} ** BUTTON_COUNT,
             .gesture_aux_down_targets = [_]?AuxDownTarget{null} ** BUTTON_COUNT,
-            .pending_tap_release = null,
             .aux_tap_release_tokens = .{},
-            .gesture_gamepad_tap_release_tokens = .{},
-            .macro_timer_tap_pending = 0,
+            .source_gamepad_tap_release_tokens = .{},
+            .macro_gamepad_tap_release_tokens = .{},
             .gesture_engine = .{},
             .gesture_tokens = .{},
             .gesture_held_gamepad = 0,
@@ -380,10 +481,9 @@ pub const Mapper = struct {
         self.seeded_buttons = 0;
         self.aux_down_targets = [_]?AuxDownTarget{null} ** BUTTON_COUNT;
         self.gesture_aux_down_targets = [_]?AuxDownTarget{null} ** BUTTON_COUNT;
-        self.pending_tap_release = null;
         self.aux_tap_release_tokens = .{};
-        self.gesture_gamepad_tap_release_tokens = .{};
-        self.macro_timer_tap_pending = 0;
+        self.source_gamepad_tap_release_tokens = .{};
+        self.macro_gamepad_tap_release_tokens = .{};
         self.gesture_engine.reset();
         self.gesture_tokens.clear();
         self.gesture_held_gamepad = 0;
@@ -442,7 +542,8 @@ pub const Mapper = struct {
             }
         }
         releasePendingAuxTapReleases(self, &aux, null);
-        self.gesture_gamepad_tap_release_tokens.clear();
+        self.source_gamepad_tap_release_tokens.clear();
+        self.macro_gamepad_tap_release_tokens.clear();
         return aux;
     }
 
@@ -465,13 +566,7 @@ pub const Mapper = struct {
     // must match the value passed to onMacroTimerExpired() in the same wakeup so
     // tap/hold boundary decisions see a single timeline.
     pub fn apply(self: *Mapper, delta: GamepadStateDelta, dt_ms: u32, now_ns: i128) !OutputEvents {
-        // flush pending tap release from previous frame
         var aux = AuxEventList{};
-        // The pending tap bit is simply not re-injected this frame — injected_buttons
-        // is zeroed below before output, so the tap release needs no explicit clear.
-        if (self.pending_tap_release != null) {
-            self.pending_tap_release = null;
-        }
 
         self.state.applyDelta(delta);
         // Arrow-mode edge detection reads self.state/self.prev dpad axes, so
@@ -494,16 +589,6 @@ pub const Mapper = struct {
 
         self.suppressed_buttons = 0;
         self.injected_buttons = 0;
-
-        // Promote macro-timer tap bits staged at last expiry — emit press this
-        // frame, schedule release for the next apply.
-        if (self.macro_timer_tap_pending != 0) {
-            self.injected_buttons |= self.macro_timer_tap_pending;
-            const existing = self.pending_tap_release orelse 0;
-            self.pending_tap_release = existing | self.macro_timer_tap_pending;
-            self.macro_timer_tap_pending = 0;
-            for (self.active_macros.items) |*p| p.staged_timer_taps = 0;
-        }
 
         // Suppress layer trigger buttons so they don't leak to uinput output.
         // Trigger buttons are consumed by the layer system regardless of
@@ -663,7 +748,7 @@ pub const Mapper = struct {
             // source from a gesture to another target kind, or to no mapping,
             // since the tap.
             if (pressed and !prev_pressed) {
-                if (self.gesture_gamepad_tap_release_tokens.takeSource(@intCast(i))) |prior| {
+                if (self.source_gamepad_tap_release_tokens.takeSource(@intCast(i))) |prior| {
                     self.timer_queue.cancel(prior.token, now_ns);
                 }
             }
@@ -734,30 +819,10 @@ pub const Mapper = struct {
             }
         }
 
-        // Re-assert gamepad bits held by an active gesture hold leg; the engine
-        // emits press once, so the bit must persist across frames until release.
-        self.injected_buttons |= self.gesture_held_gamepad;
-
-        // Gamepad taps need a minimum observable duration just like key/mouse
-        // taps.  Re-assert them until their timer emits an explicit release.
-        self.injected_buttons |= self.gesture_gamepad_tap_release_tokens.activeMask();
-
-        // Re-assert the active layer's `hold` passthrough gamepad bit each frame.
-        self.injected_buttons |= self.layer_held_gamepad;
-
-        // Gesture hold legs and layer hold passthrough drive LT/RT via these
-        // masks rather than per_src_inject; give them the same analog floor.
-        const held_gamepad = self.gesture_held_gamepad |
-            self.layer_held_gamepad |
-            self.gesture_gamepad_tap_release_tokens.activeMask();
-        if (held_gamepad & buttonBit("LT") != 0) inject_axes.lt = 255;
-        if (held_gamepad & buttonBit("RT") != 0) inject_axes.rt = 255;
-
         if (action.tap_event) |tap| {
-            emitTapEvent(self, tap, &aux, now_ns);
+            emitTapEvent(self, tap, action.tap_src_idx, &aux, now_ns);
         }
 
-        var macro_tap_release: u64 = 0;
         var macro_axes: macro_player_mod.AxisInjection = .{};
         var i: usize = 0;
         while (i < self.active_macros.items.len) {
@@ -769,11 +834,13 @@ pub const Mapper = struct {
             // restarts once the source button is released.
             const src_bit: u64 = @as(u64, 1) << self.active_macros.items[i].trigger_src_idx;
             self.active_macros.items[i].setTriggerHeld((self.state.buttons & src_bit) != 0);
+            const player_token = self.active_macros.items[i].timer_token;
+            var step_tap: u64 = 0;
             const done = self.active_macros.items[i].step(
                 &aux,
                 &self.timer_queue,
                 &self.injected_buttons,
-                &macro_tap_release,
+                &step_tap,
                 &macro_axes,
                 now_ns,
             ) catch |err| blk: {
@@ -781,15 +848,35 @@ pub const Mapper = struct {
                 break :blk false;
             };
             if (done) {
+                self.macro_gamepad_tap_release_tokens.detachOwner(player_token);
                 _ = self.active_macros.swapRemove(i);
+                if (step_tap != 0) {
+                    // MacroPlayer.step() already ORed step_tap into injected_buttons
+                    // for one-frame edge-origin fallback if timer arming fails.
+                    _ = emitDelayedMacroGamepadTap(self, null, step_tap, MACRO_GAMEPAD_TAP_RELEASE_DELAY_NS, now_ns);
+                }
             } else {
+                if (step_tap != 0) {
+                    const hold_ns = macroTapHoldDurationNs(&self.active_macros.items[i], step_tap, now_ns);
+                    _ = emitDelayedMacroGamepadTap(self, player_token, step_tap, hold_ns, now_ns);
+                }
                 i += 1;
             }
         }
-        if (macro_tap_release != 0) {
-            const existing = self.pending_tap_release orelse 0;
-            self.pending_tap_release = existing | macro_tap_release;
-        }
+
+        // Re-assert gamepad bits held by active gesture holds, layer holds, and
+        // timer-owned gamepad taps (gesture, hold-layer, and macro). Running
+        // after emitTapEvent and macro stepping guarantees newly armed taps and
+        // their LT/RT analog floor appear on this frame and persist until expiry.
+        const active_tap_mask = self.activeGamepadTapMask();
+        self.injected_buttons |= self.gesture_held_gamepad;
+        self.injected_buttons |= active_tap_mask;
+        self.injected_buttons |= self.layer_held_gamepad;
+
+        // Ensure every injected LT/RT bit (holds, timed taps, and OOM fallbacks)
+        // drives the analog axis floor as well as the digital button bit.
+        if (self.injected_buttons & buttonBit("LT") != 0) inject_axes.lt = 255;
+        if (self.injected_buttons & buttonBit("RT") != 0) inject_axes.rt = 255;
 
         // assemble emit state
         var emit_state = self.state;
@@ -920,24 +1007,29 @@ pub const Mapper = struct {
         if (is_deactivation) {
             while (self.active_macros.items.len > 0) {
                 const p = &self.active_macros.items[0];
+                const player_token = p.timer_token;
                 if (p.waiting_for_release) {
                     p.notifyTriggerReleased();
-                    var dummy_tap: u64 = 0;
+                    var post_tap: u64 = 0;
                     var dummy_axes = macro_player_mod.AxisInjection{};
-                    const done = p.step(aux, &self.timer_queue, &self.injected_buttons, &dummy_tap, &dummy_axes, now_ns) catch false;
+                    const done = p.step(aux, &self.timer_queue, &self.injected_buttons, &post_tap, &dummy_axes, now_ns) catch false;
                     if (done) {
+                        self.macro_gamepad_tap_release_tokens.detachOwner(player_token);
                         _ = self.active_macros.swapRemove(0);
+                        if (post_tap != 0) {
+                            _ = emitDelayedMacroGamepadTap(self, null, post_tap, MACRO_GAMEPAD_TAP_RELEASE_DELAY_NS, now_ns);
+                        }
                         continue;
                     }
                     // step() didn't finish (delay after pause_for_release, etc.) — cancel.
-                    self.timer_queue.cancel(p.timer_token, now_ns);
+                    self.timer_queue.cancel(player_token, now_ns);
                     p.emitPendingReleases(aux, &self.injected_buttons);
-                    self.macro_timer_tap_pending &= ~p.staged_timer_taps;
+                    self.macro_gamepad_tap_release_tokens.cancelOwner(player_token, &self.timer_queue, now_ns);
                     _ = self.active_macros.swapRemove(0);
                 } else {
-                    self.timer_queue.cancel(p.timer_token, now_ns);
+                    self.timer_queue.cancel(player_token, now_ns);
                     p.emitPendingReleases(aux, &self.injected_buttons);
-                    self.macro_timer_tap_pending &= ~p.staged_timer_taps;
+                    self.macro_gamepad_tap_release_tokens.cancelOwner(player_token, &self.timer_queue, now_ns);
                     _ = self.active_macros.swapRemove(0);
                 }
             }
@@ -945,7 +1037,7 @@ pub const Mapper = struct {
             for (self.active_macros.items) |*p| {
                 self.timer_queue.cancel(p.timer_token, now_ns);
                 p.emitPendingReleases(aux, &self.injected_buttons);
-                self.macro_timer_tap_pending &= ~p.staged_timer_taps;
+                self.macro_gamepad_tap_release_tokens.cancelOwner(p.timer_token, &self.timer_queue, now_ns);
             }
             self.active_macros.clearRetainingCapacity();
         }
@@ -1009,17 +1101,22 @@ pub const Mapper = struct {
         }
     }
 
+    fn activeGamepadTapMask(self: *const Mapper) u64 {
+        return self.source_gamepad_tap_release_tokens.activeMask() |
+            self.macro_gamepad_tap_release_tokens.activeMask();
+    }
+
     fn currentMappedGamepadFrame(self: *Mapper) GamepadState {
         const configs = self.config.layer orelse &.{};
         var suppressed: u64 = 0;
-        const gesture_tap_mask = self.gesture_gamepad_tap_release_tokens.activeMask();
-        var injected: u64 = self.gesture_held_gamepad | self.layer_held_gamepad | gesture_tap_mask;
+        const active_tap_mask = self.activeGamepadTapMask();
+        var injected: u64 = self.gesture_held_gamepad | self.layer_held_gamepad | active_tap_mask;
         var per_src_inject: [BUTTON_COUNT]?RemapTargetResolved = [_]?RemapTargetResolved{null} ** BUTTON_COUNT;
         var inject_axes: remap_mod.AxisFloor = .{};
 
-        // Mirror apply(): hold masks and macro holds driving LT/RT raise the
-        // analog axis floor so timer-emitted frames match regular frames.
-        const held_gamepad = self.gesture_held_gamepad | self.layer_held_gamepad | gesture_tap_mask;
+        // Mirror apply(): hold masks, active timed taps, and macro holds driving
+        // LT/RT raise the analog axis floor so timer-emitted frames match regular frames.
+        const held_gamepad = self.gesture_held_gamepad | self.layer_held_gamepad | active_tap_mask;
         if (held_gamepad & buttonBit("LT") != 0) inject_axes.lt = 255;
         if (held_gamepad & buttonBit("RT") != 0) inject_axes.rt = 255;
 
@@ -1167,17 +1264,14 @@ pub const Mapper = struct {
                             gamepad_changed = true;
                         },
                         .tap => {
-                            if (emitDelayedGestureGamepadTap(self, src_idx, mask, now_ns)) {
+                            if (emitDelayedSourceGamepadTap(self, src_idx, mask, now_ns)) {
                                 gamepad_changed = true;
                             } else if (!from_timer) {
-                                // Preserve the existing one-frame fallback for
-                                // edge-origin taps if the release timer cannot
-                                // be armed. Timer-origin taps cannot safely use
-                                // that fallback because no later report is
-                                // guaranteed to emit their release.
+                                // Preserve one-frame fallback for edge-origin taps
+                                // if the release timer cannot be armed. Timer-origin
+                                // taps cannot safely use that fallback because no
+                                // later report is guaranteed to emit their release.
                                 self.injected_buttons |= mask;
-                                const existing = self.pending_tap_release orelse 0;
-                                self.pending_tap_release = existing | mask;
                                 gamepad_changed = true;
                             }
                         },
@@ -1218,19 +1312,24 @@ pub const Mapper = struct {
 
     pub fn onMacroTimerExpiredEvents(self: *Mapper, now_ns: i128) MacroTimerEvents {
         var events = MacroTimerEvents{};
-        var macro_tap_release: u64 = 0;
-        // Axis floor on timer-driven resume is discarded; the next Mapper.apply()
-        // frame re-walks active macros and recomputes from held_axis_*.
+        var gamepad_changed = false;
+        // Passed to step() for signature compatibility; currentMappedGamepadFrame()
+        // computes LT/RT analog floors directly from activeGamepadTapMask() and
+        // each active player's held_axis_*.
         var macro_axes: macro_player_mod.AxisInjection = .{};
-        var buf: [16]timer_queue_mod.Deadline = undefined;
+        var buf: [32]timer_queue_mod.Deadline = undefined;
         const expired = self.timer_queue.drainExpired(now_ns, &buf);
         for (expired) |d| {
             if (self.aux_tap_release_tokens.take(d.token)) |target| {
                 emitAuxDownRelease(target, &events.aux);
                 continue;
             }
-            if (self.gesture_gamepad_tap_release_tokens.take(d.token) != null) {
-                events.gamepad = self.currentMappedGamepadFrame();
+            if (self.source_gamepad_tap_release_tokens.take(d.token) != null) {
+                gamepad_changed = true;
+                continue;
+            }
+            if (self.macro_gamepad_tap_release_tokens.take(d.token) != null) {
+                gamepad_changed = true;
                 continue;
             }
             if (self.gesture_tokens.take(d.token)) |ge| {
@@ -1245,19 +1344,23 @@ pub const Mapper = struct {
                     now_ns,
                 );
                 if (self.applyGestureOutcome(ge.src_idx, out, &events.aux, true, now_ns)) {
-                    events.gamepad = self.currentMappedGamepadFrame();
+                    gamepad_changed = true;
                 }
                 continue;
             }
             var idx: usize = 0;
             while (idx < self.active_macros.items.len) {
                 if (self.active_macros.items[idx].timer_token == d.token) {
-                    const before = macro_tap_release;
+                    const player_token = self.active_macros.items[idx].timer_token;
+                    const prev_held = self.active_macros.items[idx].held_gamepad_buttons;
+                    const prev_lt = self.active_macros.items[idx].held_axis_lt;
+                    const prev_rt = self.active_macros.items[idx].held_axis_rt;
+                    var step_tap: u64 = 0;
                     const done = self.active_macros.items[idx].step(
                         &events.aux,
                         &self.timer_queue,
                         &self.injected_buttons,
-                        &macro_tap_release,
+                        &step_tap,
                         &macro_axes,
                         now_ns,
                     ) catch |err| blk: {
@@ -1265,9 +1368,30 @@ pub const Mapper = struct {
                         break :blk false;
                     };
                     if (done) {
+                        self.macro_gamepad_tap_release_tokens.detachOwner(player_token);
                         _ = self.active_macros.swapRemove(idx);
+                        if (step_tap != 0) {
+                            if (emitDelayedMacroGamepadTap(self, null, step_tap, MACRO_GAMEPAD_TAP_RELEASE_DELAY_NS, now_ns)) {
+                                gamepad_changed = true;
+                            }
+                        }
+                        if (prev_held != 0 or prev_lt != 0 or prev_rt != 0) {
+                            gamepad_changed = true;
+                        }
                     } else {
-                        self.active_macros.items[idx].staged_timer_taps |= macro_tap_release & ~before;
+                        if (step_tap != 0) {
+                            const hold_ns = macroTapHoldDurationNs(&self.active_macros.items[idx], step_tap, now_ns);
+                            if (emitDelayedMacroGamepadTap(self, player_token, step_tap, hold_ns, now_ns)) {
+                                gamepad_changed = true;
+                            }
+                        }
+                        const p = &self.active_macros.items[idx];
+                        if (p.held_gamepad_buttons != prev_held or
+                            p.held_axis_lt != prev_lt or
+                            p.held_axis_rt != prev_rt)
+                        {
+                            gamepad_changed = true;
+                        }
                         idx += 1;
                     }
                     break;
@@ -1275,12 +1399,8 @@ pub const Mapper = struct {
                 idx += 1;
             }
         }
-        if (macro_tap_release != 0) {
-            // Stage tap bits for the next apply rather than promoting to
-            // pending_tap_release here — apply() resets injected_buttons on
-            // entry, so a same-cycle pending_tap_release would clear the bit
-            // before the gamepad output is ever emitted.
-            self.macro_timer_tap_pending |= macro_tap_release;
+        if (gamepad_changed) {
+            events.gamepad = self.currentMappedGamepadFrame();
         }
         return events;
     }
@@ -1491,28 +1611,135 @@ fn emitDelayedAuxTap(self: *Mapper, target: RemapTargetResolved, aux: *AuxEventL
     return true;
 }
 
-fn emitDelayedGestureGamepadTap(self: *Mapper, src_idx: u6, mask: u64, now_ns: i128) bool {
+fn emitDelayedSourceGamepadTap(self: *Mapper, src_idx: u6, mask: u64, now_ns: i128) bool {
     const token = self.next_token;
     self.next_token +%= 1;
-    if (self.gesture_gamepad_tap_release_tokens.replaceSource(src_idx, .{
-        .token = token,
-        .mask = mask,
-    })) |prior| self.timer_queue.cancel(prior.token, now_ns);
-
-    self.timer_queue.arm(now_ns + GAMEPAD_GESTURE_TAP_RELEASE_DELAY_NS, token, now_ns) catch |err| {
-        _ = self.gesture_gamepad_tap_release_tokens.take(token);
+    self.timer_queue.arm(now_ns + GAMEPAD_TAP_RELEASE_DELAY_NS, token, now_ns) catch |err| {
         std.log.warn("gamepad tap release timer arm failed: {}", .{err});
         return false;
     };
+    if (self.source_gamepad_tap_release_tokens.replaceSource(src_idx, .{
+        .token = token,
+        .mask = mask,
+    })) |prior| self.timer_queue.cancel(prior.token, now_ns);
     return true;
 }
 
-fn emitTapEvent(self: *Mapper, target: RemapTargetResolved, aux: *AuxEventList, now_ns: i128) void {
+fn macroStepGamepadBit(name: []const u8) u64 {
+    const target = resolveTarget(name) catch return 0;
+    return switch (target) {
+        .gamepad_button => |dst| @as(u64, 1) << @as(u6, @intCast(@intFromEnum(dst))),
+        else => 0,
+    };
+}
+
+/// Returns the millisecond gap until this still-active macro can re-assert any
+/// bit in `tap_mask` (via `.tap` or `.down`) within the default 30 ms pulse
+/// width, or null when no same-button overlap occurs within 30 ms.
+fn nextSameButtonMacroGapMs(player: *const MacroPlayer, tap_mask: u64, now_ns: i128) ?u32 {
+    if (player.waiting_for_release) return null;
+    const max_ms: u32 = @intCast(@divTrunc(MACRO_GAMEPAD_TAP_RELEASE_DELAY_NS, std.time.ns_per_ms));
+    var accum_ms: u32 = 0;
+    var scan_from_start = false;
+
+    if (player.awaiting_restart_at_ns) |deadline| {
+        if (deadline > now_ns) {
+            accum_ms = @intCast(@min(@divTrunc(deadline - now_ns, std.time.ns_per_ms), max_ms + 1));
+        }
+        if (accum_ms > max_ms) return null;
+        scan_from_start = true;
+    } else if (player.next_step_eligible_at_ns > now_ns) {
+        accum_ms = @intCast(@min(@divTrunc(player.next_step_eligible_at_ns - now_ns, std.time.ns_per_ms), max_ms + 1));
+        if (accum_ms > max_ms) return null;
+    }
+
+    const start_idx: usize = if (scan_from_start) 0 else player.step_index;
+    for (player.macro.steps[start_idx..]) |s| {
+        switch (s) {
+            .delay => |ms| {
+                accum_ms = accum_ms +| ms;
+                if (accum_ms > max_ms) return null;
+            },
+            .pause_for_release => return null,
+            .tap => |name| if ((macroStepGamepadBit(name) & tap_mask) != 0) return accum_ms,
+            .down => |name| if ((macroStepGamepadBit(name) & tap_mask) != 0) return accum_ms,
+            else => {},
+        }
+    }
+
+    if (scan_from_start or !player.trigger_held) return null;
+    if (player.macro.repeat_delay_ms) |rep_ms| {
+        accum_ms = accum_ms +| rep_ms;
+        if (accum_ms > max_ms) return null;
+        for (player.macro.steps) |s| {
+            switch (s) {
+                .delay => |ms| {
+                    accum_ms = accum_ms +| ms;
+                    if (accum_ms > max_ms) return null;
+                },
+                .pause_for_release => return null,
+                .tap => |name| if ((macroStepGamepadBit(name) & tap_mask) != 0) return accum_ms,
+                .down => |name| if ((macroStepGamepadBit(name) & tap_mask) != 0) return accum_ms,
+                else => {},
+            }
+        }
+    }
+    return null;
+}
+
+fn macroTapHoldDurationNs(player: *const MacroPlayer, tap_mask: u64, now_ns: i128) i128 {
+    const gap_ms = nextSameButtonMacroGapMs(player, tap_mask, now_ns) orelse return MACRO_GAMEPAD_TAP_RELEASE_DELAY_NS;
+    if (gap_ms == 0) return MACRO_GAMEPAD_TAP_RELEASE_DELAY_NS;
+    // Half the gap (< gap_ms) ensures the release timer expires before the next
+    // press of the same button, preserving distinct 1 -> 0 -> 1 transitions even
+    // for delay / repeat_delay_ms <= 30 ms (including exact 30 ms boundaries).
+    return @as(i128, gap_ms) * (std.time.ns_per_ms / 2);
+}
+
+fn emitDelayedMacroGamepadTap(
+    self: *Mapper,
+    owner_macro_token: ?u32,
+    mask: u64,
+    hold_ns: i128,
+    now_ns: i128,
+) bool {
+    if (!self.macro_gamepad_tap_release_tokens.canPutOrReplaceSame(owner_macro_token, mask)) {
+        std.log.warn("macro gamepad tap release table full", .{});
+        return false;
+    }
+    const token = self.next_token;
+    self.next_token +%= 1;
+    self.timer_queue.arm(now_ns + hold_ns, token, now_ns) catch |err| {
+        std.log.warn("macro gamepad tap release timer arm failed: {}", .{err});
+        return false;
+    };
+    switch (self.macro_gamepad_tap_release_tokens.putOrReplaceSame(.{
+        .token = token,
+        .mask = mask,
+        .owner_macro_token = owner_macro_token,
+    })) {
+        .inserted => return true,
+        .replaced => |prior_token| {
+            self.timer_queue.cancel(prior_token, now_ns);
+            return true;
+        },
+        .full => unreachable,
+    }
+}
+
+fn emitTapEvent(self: *Mapper, target: RemapTargetResolved, src_idx: ?u6, aux: *AuxEventList, now_ns: i128) void {
     if (emitDelayedAuxTap(self, target, aux, now_ns)) return;
 
-    var local_pending: u64 = self.pending_tap_release orelse 0;
-    remap_mod.applyTarget(target, .tap, aux, &self.injected_buttons, &local_pending, null);
-    if (local_pending != 0) self.pending_tap_release = local_pending;
+    switch (target) {
+        .gamepad_button => |dst| {
+            const mask = @as(u64, 1) << @as(u6, @intCast(@intFromEnum(dst)));
+            if (src_idx) |idx| {
+                if (emitDelayedSourceGamepadTap(self, idx, mask, now_ns)) return;
+            }
+            self.injected_buttons |= mask;
+        },
+        else => remap_mod.applyTarget(target, .tap, aux, &self.injected_buttons, null, null),
+    }
 }
 
 fn precomputeRemap(allocator: std.mem.Allocator, remap_map: mapping.RemapMap) !ResolvedRemap {
@@ -1635,8 +1862,8 @@ test "mapper: resetRuntimeState clears transient layer timer and input state" {
     m.state.buttons = buttonBit("A");
     m.prev.buttons = buttonBit("A");
     m.seeded_buttons = buttonBit("A");
-    m.pending_tap_release = buttonBit("B");
-    m.macro_timer_tap_pending = buttonBit("X");
+    _ = m.source_gamepad_tap_release_tokens.replaceSource(0, .{ .token = 50, .mask = buttonBit("B") });
+    _ = m.macro_gamepad_tap_release_tokens.putOrReplaceSame(.{ .token = 51, .mask = buttonBit("X"), .owner_macro_token = null });
     m.gesture_held_gamepad = buttonBit("RB");
     m.last_gyro_joystick_axes = .{ .rx = 1234, .ry = -2345 };
     m.aux_down_targets[@intFromEnum(ButtonId.A)] = .{ .key = 30 };
@@ -1649,13 +1876,20 @@ test "mapper: resetRuntimeState clears transient layer timer and input state" {
     try testing.expect(std.meta.eql(GamepadState{}, m.state));
     try testing.expect(std.meta.eql(GamepadState{}, m.prev));
     try testing.expectEqual(@as(u64, 0), m.seeded_buttons);
-    try testing.expectEqual(@as(?u64, null), m.pending_tap_release);
-    try testing.expectEqual(@as(u64, 0), m.macro_timer_tap_pending);
+    try testing.expectEqual(@as(u64, 0), m.source_gamepad_tap_release_tokens.activeMask());
+    try testing.expectEqual(@as(u64, 0), m.macro_gamepad_tap_release_tokens.activeMask());
     try testing.expectEqual(@as(u64, 0), m.gesture_held_gamepad);
     try testing.expect(m.last_gyro_joystick_axes.rx == null);
     try testing.expect(m.last_gyro_joystick_axes.ry == null);
     try testing.expect(m.aux_down_targets[@intFromEnum(ButtonId.A)] == null);
     try testing.expectEqual(@as(usize, 0), m.timer_queue.heap.count());
+
+    // releaseHeldAux also clears both timed gamepad tap tables.
+    _ = m.source_gamepad_tap_release_tokens.replaceSource(0, .{ .token = 60, .mask = buttonBit("A") });
+    _ = m.macro_gamepad_tap_release_tokens.putOrReplaceSame(.{ .token = 61, .mask = buttonBit("Y"), .owner_macro_token = null });
+    _ = m.releaseHeldAux();
+    try testing.expectEqual(@as(u64, 0), m.source_gamepad_tap_release_tokens.activeMask());
+    try testing.expectEqual(@as(u64, 0), m.macro_gamepad_tap_release_tokens.activeMask());
 }
 
 test "mapper: no layer no remap: apply passes through unchanged" {
@@ -3286,7 +3520,7 @@ test "mapper: dpad arrows layer: key events fire after hold-timer activation" {
     try testing.expect(got_key_up);
 }
 
-test "mapper: gamepad_button tap: injected this frame, released next frame" {
+test "mapper: gamepad_button tap: injected and held until release timer expires" {
     const allocator = testing.allocator;
     const parsed = try makeMapping(
         \\[[layer]]
@@ -3309,14 +3543,19 @@ test "mapper: gamepad_button tap: injected this frame, released next frame" {
     _ = try m.apply(.{ .buttons = lt_mask }, 16, 0);
     // Release LT -> tap fires (PENDING->IDLE with tap)
     const ev_tap = try m.apply(.{ .buttons = 0 }, 16, 0);
-    // A should be injected this frame
+    // A should be injected and backed by a timed source tap token
     try testing.expect((ev_tap.gamepad.buttons & a_mask) != 0);
-    try testing.expect(m.pending_tap_release != null);
+    try testing.expectEqual(a_mask, m.source_gamepad_tap_release_tokens.activeMask());
 
-    // Next frame: pending_tap_release should clear A
-    const ev_release = try m.apply(.{}, 16, 0);
-    try testing.expectEqual(@as(u64, 0), ev_release.gamepad.buttons & a_mask);
-    try testing.expect(m.pending_tap_release == null);
+    // Immediate next frame keeps A held so fast/multi-interface reports cannot swallow the pulse.
+    const ev_mid = try m.apply(.{}, 16, 16 * std.time.ns_per_ms);
+    try testing.expectEqual(a_mask, ev_mid.gamepad.buttons & a_mask);
+
+    // Timer expiry at +120 ms clears A and emits the release frame.
+    const ev_release = m.onMacroTimerExpiredEvents(GAMEPAD_TAP_RELEASE_DELAY_NS);
+    try testing.expect(ev_release.gamepad != null);
+    try testing.expectEqual(@as(u64, 0), ev_release.gamepad.?.buttons & a_mask);
+    try testing.expectEqual(@as(u64, 0), m.source_gamepad_tap_release_tokens.activeMask());
 }
 
 test "mapper: dt_ms propagation: stick mouse output scales with dt" {
@@ -4413,11 +4652,15 @@ test "mapper: dual-ready ppoll — apply uses caller now_ns, tap fires at press+
     const release_ns: i128 = press_ns + 195_000_000;
     const ev_tap = try m.apply(.{ .buttons = 0 }, 16, release_ns);
     try testing.expect((ev_tap.gamepad.buttons & a_mask) != 0);
-    try testing.expect(m.pending_tap_release != null);
+    try testing.expectEqual(a_mask, m.source_gamepad_tap_release_tokens.activeMask());
 
-    // Next frame clears the injected tap release.
-    const ev_clear = try m.apply(.{}, 16, release_ns + 1_000_000);
-    try testing.expectEqual(@as(u64, 0), ev_clear.gamepad.buttons & a_mask);
+    // Immediate next frame keeps the timed tap pulse alive until timer expiry.
+    const ev_mid = try m.apply(.{}, 16, release_ns + 1_000_000);
+    try testing.expectEqual(a_mask, ev_mid.gamepad.buttons & a_mask);
+
+    const ev_clear = m.onMacroTimerExpiredEvents(release_ns + GAMEPAD_TAP_RELEASE_DELAY_NS);
+    try testing.expect(ev_clear.gamepad != null);
+    try testing.expectEqual(@as(u64, 0), ev_clear.gamepad.?.buttons & a_mask);
 }
 
 test "mapper: timing boundary sweep — tap fires via .pending branch iff release_ns < hold_timeout_ns" {

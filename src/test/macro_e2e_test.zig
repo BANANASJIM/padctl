@@ -663,32 +663,37 @@ test "macro #72: delay must gate subsequent steps until timer expiry" {
         try testing.expectEqual(@as(u64, 0), evN.gamepad.buttons & a_bit);
     }
 
-    // Timer expiry: tap=A staged. Next apply emits press; the apply after that
-    // releases via pending_tap_release. Home stays held throughout.
+    // Timer expiry: tap=A arms a timed 30 ms pulse and emits immediately.
     const t_expire1: i128 = t0 + 100 * ns_per_ms;
-    _ = m.onMacroTimerExpired(t_expire1);
+    const ev_press = m.onMacroTimerExpiredEvents(t_expire1);
+    try testing.expect(ev_press.gamepad != null);
+    try testing.expectEqual(home_bit, ev_press.gamepad.?.buttons & home_bit);
+    try testing.expectEqual(a_bit, ev_press.gamepad.?.buttons & a_bit);
 
-    const ev_press = try m.apply(.{ .buttons = c_mask }, 4, t_expire1 + ns_per_ms);
-    try testing.expectEqual(home_bit, ev_press.gamepad.buttons & home_bit);
-    try testing.expectEqual(a_bit, ev_press.gamepad.buttons & a_bit);
+    // Interleaved reports during the 30 ms tap window keep both Home and A asserted.
+    const ev_mid = try m.apply(.{ .buttons = c_mask }, 4, t_expire1 + 10 * ns_per_ms);
+    try testing.expectEqual(home_bit, ev_mid.gamepad.buttons & home_bit);
+    try testing.expectEqual(a_bit, ev_mid.gamepad.buttons & a_bit);
 
-    const ev_release = try m.apply(.{ .buttons = c_mask }, 4, t_expire1 + 2 * ns_per_ms);
-    try testing.expectEqual(home_bit, ev_release.gamepad.buttons & home_bit);
-    try testing.expectEqual(@as(u64, 0), ev_release.gamepad.buttons & a_bit);
+    // Tap release timer fires at +30 ms: A clears while Home stays held.
+    const ev_release = m.onMacroTimerExpiredEvents(t_expire1 + 30 * ns_per_ms);
+    try testing.expect(ev_release.gamepad != null);
+    try testing.expectEqual(home_bit, ev_release.gamepad.?.buttons & home_bit);
+    try testing.expectEqual(@as(u64, 0), ev_release.gamepad.?.buttons & a_bit);
 
     // Mid second-delay: still no premature up=Home.
-    var t2: i128 = t_expire1 + 4 * ns_per_ms;
+    var t2: i128 = t_expire1 + 34 * ns_per_ms;
     while (t2 < t_expire1 + 100 * ns_per_ms) : (t2 += 4 * ns_per_ms) {
         const evN = try m.apply(.{ .buttons = c_mask }, 4, t2);
         try testing.expectEqual(home_bit, evN.gamepad.buttons & home_bit);
         try testing.expectEqual(@as(u64, 0), evN.gamepad.buttons & a_bit);
     }
 
-    // Second timer expiry: Home released.
+    // Second timer expiry: Home released immediately.
     const t_expire2: i128 = t_expire1 + 100 * ns_per_ms;
-    _ = m.onMacroTimerExpired(t_expire2);
-    const ev_after2 = try m.apply(.{ .buttons = c_mask }, 4, t_expire2 + ns_per_ms);
-    try testing.expectEqual(@as(u64, 0), ev_after2.gamepad.buttons & home_bit);
+    const ev_after2 = m.onMacroTimerExpiredEvents(t_expire2);
+    try testing.expect(ev_after2.gamepad != null);
+    try testing.expectEqual(@as(u64, 0), ev_after2.gamepad.?.buttons & home_bit);
     try testing.expectEqual(@as(usize, 0), m.active_macros.items.len);
 }
 
@@ -719,37 +724,45 @@ test "macro #119: repeat_delay_ms emits gamepad-button taps repeatedly while hel
     const ns_per_ms: i128 = std.time.ns_per_ms;
     const t0: i128 = 1_000_000_000;
 
-    // Frame 0 (rising edge of C): macro spawns; first tap stages A press.
+    // Frame 0 (rising edge of C): macro spawns; first tap asserts A for 30 ms.
     const ev0 = try m.apply(.{ .buttons = c_mask }, 16, t0);
     try testing.expectEqual(a_bit, ev0.gamepad.buttons & a_bit);
     try testing.expectEqual(@as(usize, 1), m.active_macros.items.len);
 
-    // Frame 1: A release fires (pending_tap_release), restart still pending.
+    // Frame 1 (+4 ms): A remains held during its 30 ms tap window.
     const ev1 = try m.apply(.{ .buttons = c_mask }, 4, t0 + 4 * ns_per_ms);
-    try testing.expectEqual(@as(u64, 0), ev1.gamepad.buttons & a_bit);
+    try testing.expectEqual(a_bit, ev1.gamepad.buttons & a_bit);
     try testing.expectEqual(@as(usize, 1), m.active_macros.items.len);
 
-    // Mid restart-window: A stays clear.
-    var t: i128 = t0 + 8 * ns_per_ms;
+    // At +30 ms: tap release timer clears A before the 50 ms restart deadline.
+    const ev_rel1 = m.onMacroTimerExpiredEvents(t0 + 30 * ns_per_ms);
+    try testing.expect(ev_rel1.gamepad != null);
+    try testing.expectEqual(@as(u64, 0), ev_rel1.gamepad.?.buttons & a_bit);
+
+    // Off-gap between release (+30 ms) and restart (+50 ms): A stays clear.
+    var t: i128 = t0 + 34 * ns_per_ms;
     while (t < t0 + 50 * ns_per_ms) : (t += 4 * ns_per_ms) {
         const evN = try m.apply(.{ .buttons = c_mask }, 4, t);
         try testing.expectEqual(@as(u64, 0), evN.gamepad.buttons & a_bit);
     }
 
-    // Restart timer fires: second tap staged via macro_timer_tap_pending,
-    // then promoted on the next apply().
+    // Restart timer fires at +50 ms: second tap emits immediately.
     const t_restart1: i128 = t0 + 50 * ns_per_ms;
-    _ = m.onMacroTimerExpired(t_restart1);
-    const ev_press = try m.apply(.{ .buttons = c_mask }, 4, t_restart1 + ns_per_ms);
-    try testing.expectEqual(a_bit, ev_press.gamepad.buttons & a_bit);
+    const ev_press = m.onMacroTimerExpiredEvents(t_restart1);
+    try testing.expect(ev_press.gamepad != null);
+    try testing.expectEqual(a_bit, ev_press.gamepad.?.buttons & a_bit);
 
-    // Release trigger between iterations: in-flight tap-release flushes; no further taps.
-    const ev_release = try m.apply(.{ .buttons = 0 }, 4, t_restart1 + 2 * ns_per_ms);
-    try testing.expectEqual(@as(u64, 0), ev_release.gamepad.buttons & a_bit);
+    // Release trigger between iterations: in-flight tap finishes its 30 ms pulse.
+    const ev_held = try m.apply(.{ .buttons = 0 }, 4, t_restart1 + 2 * ns_per_ms);
+    try testing.expectEqual(a_bit, ev_held.gamepad.buttons & a_bit);
+    const ev_release = m.onMacroTimerExpiredEvents(t_restart1 + 30 * ns_per_ms);
+    try testing.expect(ev_release.gamepad != null);
+    try testing.expectEqual(@as(u64, 0), ev_release.gamepad.?.buttons & a_bit);
 
     // Second restart timer expires after release: player completes, no tap emitted.
     const t_restart2: i128 = t_restart1 + 50 * ns_per_ms;
-    _ = m.onMacroTimerExpired(t_restart2);
+    const ev_done_timer = m.onMacroTimerExpiredEvents(t_restart2);
+    try testing.expect(ev_done_timer.gamepad == null);
     const ev_done = try m.apply(.{ .buttons = 0 }, 4, t_restart2 + ns_per_ms);
     try testing.expectEqual(@as(u64, 0), ev_done.gamepad.buttons & a_bit);
     try testing.expectEqual(@as(usize, 0), m.active_macros.items.len);
@@ -778,16 +791,14 @@ test "macro #119: non-repeat macro unaffected (single-shot completion)" {
     const ev0 = try m.apply(.{ .buttons = c_mask }, 16, t0);
     try testing.expectEqual(a_bit, ev0.gamepad.buttons & a_bit);
 
-    // After tap_release frame, player should be removed (no repeat).
+    // Single-shot macro removes its player immediately; timed tap outlives it.
     _ = try m.apply(.{ .buttons = c_mask }, 4, t0 + 4 * ns_per_ms);
     try testing.expectEqual(@as(usize, 0), m.active_macros.items.len);
 }
 
-// --- F-2: completed macro / resolved gesture timer-staged taps survive a
-// same-frame layer transition. A layer active-state change used to zero
-// macro_timer_tap_pending / gesture_timer_tap_pending before the apply()
-// promotion block, silently dropping a tap staged by a macro that had already
-// finished (and was removed) at its timer expiry.
+// --- F-2: completed macro / resolved gesture timer-owned taps survive a
+// same-frame layer transition while active-macro taps are cancelled with their
+// owning player.
 
 test "macro F-2: completed macro timer-staged tap survives same-frame layer toggle" {
     const allocator = testing.allocator;
@@ -828,15 +839,21 @@ test "macro F-2: completed macro timer-staged tap survives same-frame layer togg
     _ = try m.apply(.{ .buttons = lb_mask }, 4, t0 + 4 * ns_per_ms);
 
     // Timer expiry: delay elapses, tap "A" runs, macro completes and is removed.
-    // The tap bit is staged for the next apply() promotion.
-    _ = m.onMacroTimerExpired(t0 + 60 * ns_per_ms);
-    try testing.expectEqual(a_bit, m.macro_timer_tap_pending);
+    // The tap token is detached (completed macro) and emits immediately.
+    const tap_ev = m.onMacroTimerExpiredEvents(t0 + 60 * ns_per_ms);
+    try testing.expect(tap_ev.gamepad != null);
+    try testing.expectEqual(a_bit, tap_ev.gamepad.?.buttons & a_bit);
     try testing.expectEqual(@as(usize, 0), m.active_macros.items.len);
 
-    // Frame 3: LB released -> toggle flips -> layer active_changed. The staged
-    // tap from the already-completed macro must survive to the promotion block.
+    // Frame 3: LB released -> toggle flips -> layer active_changed. The detached
+    // tap from the already-completed macro must survive the layer switch and
+    // release on its own timer expiry.
     const ev = try m.apply(.{ .buttons = 0 }, 4, t0 + 61 * ns_per_ms);
     try testing.expectEqual(a_bit, ev.gamepad.buttons & a_bit);
+
+    const rel_ev = m.onMacroTimerExpiredEvents(t0 + 90 * ns_per_ms);
+    try testing.expect(rel_ev.gamepad != null);
+    try testing.expectEqual(@as(u64, 0), rel_ev.gamepad.?.buttons & a_bit);
 }
 
 // Guard (green before and after): a still-active repeat macro's staged tap is
@@ -876,18 +893,23 @@ test "macro F-2 guard: still-active repeat macro's staged tap discarded on layer
     _ = try m.apply(.{ .buttons = c_mask | lb_mask }, 16, t0);
     try testing.expectEqual(@as(usize, 1), m.active_macros.items.len);
 
-    // Frame 2: first tap release; macro still active awaiting restart.
-    _ = try m.apply(.{ .buttons = c_mask | lb_mask }, 4, t0 + 4 * ns_per_ms);
+    // Frame 2: first tap finishes at +30 ms; macro still active awaiting restart.
+    _ = m.onMacroTimerExpiredEvents(t0 + 30 * ns_per_ms);
+    _ = try m.apply(.{ .buttons = c_mask | lb_mask }, 4, t0 + 34 * ns_per_ms);
 
-    // Restart timer fires: macro restarts, stages a new tap while still active.
-    _ = m.onMacroTimerExpired(t0 + 50 * ns_per_ms);
-    try testing.expectEqual(a_bit, m.macro_timer_tap_pending);
+    // Restart timer fires: macro restarts, arms a new tap while still active.
+    const restart_ev = m.onMacroTimerExpiredEvents(t0 + 50 * ns_per_ms);
+    try testing.expect(restart_ev.gamepad != null);
+    try testing.expectEqual(a_bit, restart_ev.gamepad.?.buttons & a_bit);
     try testing.expectEqual(@as(usize, 1), m.active_macros.items.len);
 
     // Frame 3: LB released -> toggle flips -> layer cancels the active macro.
-    // Its staged tap belongs to a cancelled macro and must NOT reach output.
+    // Its timed tap belongs to a cancelled macro and must clear immediately,
+    // and its cancelled release deadline must not fire later.
     const ev = try m.apply(.{ .buttons = 0 }, 4, t0 + 51 * ns_per_ms);
     try testing.expectEqual(@as(u64, 0), ev.gamepad.buttons & a_bit);
+    const stale = m.onMacroTimerExpiredEvents(t0 + 80 * ns_per_ms);
+    try testing.expect(stale.gamepad == null);
 }
 
 // Guard (green before and after): when a HOLD layer DEACTIVATES, both
@@ -948,20 +970,389 @@ test "macro F-2 guard: layer deactivation subtracts staged taps of cancelled wai
     // spam_b taps B immediately and schedules a restart.
     _ = try m.apply(.{ .buttons = lb_mask | x_mask | c_mask }, 4, t0 + 2 * ns_per_ms);
     try testing.expectEqual(@as(usize, 2), m.active_macros.items.len);
-    _ = try m.apply(.{ .buttons = lb_mask | x_mask | c_mask }, 4, t0 + 3 * ns_per_ms);
+    _ = m.onMacroTimerExpiredEvents(t0 + 32 * ns_per_ms);
 
     // Timer expiry: waiter runs tap "A" then parks at pause_for_release
-    // (still active, waiting); spam_b restarts and stages another "B"
-    // (still active, not waiting). Both bits staged for promotion.
-    _ = m.onMacroTimerExpired(t0 + 60 * ns_per_ms);
-    try testing.expectEqual(a_bit | b_bit, m.macro_timer_tap_pending);
+    // (still active, waiting); spam_b restarts and taps "B" (still active,
+    // not waiting). Both timed tap tokens are owned by their active macros.
+    const both_ev = m.onMacroTimerExpiredEvents(t0 + 60 * ns_per_ms);
+    try testing.expect(both_ev.gamepad != null);
+    try testing.expectEqual(a_bit | b_bit, both_ev.gamepad.?.buttons & (a_bit | b_bit));
     try testing.expectEqual(@as(usize, 2), m.active_macros.items.len);
 
     // LB released -> hold layer DEACTIVATES, cancelling both macros. waiter's
     // drain yields on the post-pause delay (waiting cancel path); spam_b takes
-    // the plain cancel path. Both staged bits must be discarded, not promoted.
+    // the plain cancel path. Both owned tap tokens must be cancelled immediately.
     const ev = try m.apply(.{ .buttons = 0 }, 4, t0 + 61 * ns_per_ms);
     try testing.expectEqual(@as(u64, 0), ev.gamepad.buttons & (a_bit | b_bit));
-    try testing.expectEqual(@as(u64, 0), m.macro_timer_tap_pending);
     try testing.expectEqual(@as(usize, 0), m.active_macros.items.len);
+    const stale = m.onMacroTimerExpiredEvents(t0 + 90 * ns_per_ms);
+    try testing.expect(stale.gamepad == null);
+}
+
+test "macro timed gamepad tap survives multi-interface dt_ms=0 burst and releases on idle timer" {
+    const allocator = testing.allocator;
+    var ctx = try makeMapper(
+        \\[[macro]]
+        \\name = "boost"
+        \\steps = [
+        \\  { tap = "LT" },
+        \\]
+        \\
+        \\[remap]
+        \\M1 = "macro:boost"
+    , allocator);
+    defer ctx.deinit();
+    var m = &ctx.mapper;
+
+    const m1_mask = btnMask(.M1);
+    const lt_bit = btnMask(.LT);
+    const a_bit = btnMask(.A);
+    const ns_per_ms: i128 = std.time.ns_per_ms;
+    const t0: i128 = 1_000_000_000;
+
+    // Trigger on IF1.
+    const ev0 = try m.apply(.{ .buttons = m1_mask, .buttons_mask = m1_mask }, 2, t0);
+    try testing.expectEqual(lt_bit, ev0.gamepad.buttons & lt_bit);
+    try testing.expectEqual(@as(u8, 255), ev0.gamepad.lt);
+
+    // Same-wakeup IF0 standard report (dt_ms = 0) and interleaved reports up to +25 ms must keep LT asserted.
+    const ev_same = try m.apply(.{ .buttons = 0, .buttons_mask = a_bit }, 0, t0);
+    try testing.expectEqual(lt_bit, ev_same.gamepad.buttons & lt_bit);
+    try testing.expectEqual(@as(u8, 255), ev_same.gamepad.lt);
+
+    const ev_mid = try m.apply(.{ .buttons = 0, .buttons_mask = a_bit }, 2, t0 + 20 * ns_per_ms);
+    try testing.expectEqual(lt_bit, ev_mid.gamepad.buttons & lt_bit);
+    try testing.expectEqual(@as(u8, 255), ev_mid.gamepad.lt);
+
+    // Idle release on timer expiry at +30 ms emits clean release without any further input report.
+    const expired = m.onMacroTimerExpiredEvents(t0 + 30 * ns_per_ms);
+    try testing.expect(expired.gamepad != null);
+    try testing.expectEqual(@as(u64, 0), expired.gamepad.?.buttons & lt_bit);
+    try testing.expectEqual(@as(u8, 0), expired.gamepad.?.lt);
+}
+
+test "macro timer-origin delayed tap and up emit gamepad frames while idle" {
+    const allocator = testing.allocator;
+    var ctx = try makeMapper(
+        \\[[macro]]
+        \\name = "combo"
+        \\steps = [
+        \\  { down = "Home" },
+        \\  { delay = 50 },
+        \\  { tap = "A" },
+        \\  { delay = 50 },
+        \\  { up = "Home" },
+        \\]
+        \\
+        \\[remap]
+        \\C = "macro:combo"
+    , allocator);
+    defer ctx.deinit();
+    var m = &ctx.mapper;
+
+    const c_mask = btnMask(.C);
+    const home_bit = btnMask(.Home);
+    const a_bit = btnMask(.A);
+    const ns_per_ms: i128 = std.time.ns_per_ms;
+    const t0: i128 = 1_000_000_000;
+
+    // Initial press starts macro; afterwards zero physical reports arrive (event-driven idle device).
+    const ev0 = try m.apply(.{ .buttons = c_mask }, 16, t0);
+    try testing.expectEqual(home_bit, ev0.gamepad.buttons & home_bit);
+    try testing.expectEqual(@as(u64, 0), ev0.gamepad.buttons & a_bit);
+
+    // +50 ms: timer fires tap "A" and emits gamepad frame immediately.
+    const ev_tap = m.onMacroTimerExpiredEvents(t0 + 50 * ns_per_ms);
+    try testing.expect(ev_tap.gamepad != null);
+    try testing.expectEqual(home_bit | a_bit, ev_tap.gamepad.?.buttons & (home_bit | a_bit));
+
+    // +80 ms (+30 ms after tap): timer releases A while keeping Home held.
+    const ev_rel_a = m.onMacroTimerExpiredEvents(t0 + 80 * ns_per_ms);
+    try testing.expect(ev_rel_a.gamepad != null);
+    try testing.expectEqual(home_bit, ev_rel_a.gamepad.?.buttons & home_bit);
+    try testing.expectEqual(@as(u64, 0), ev_rel_a.gamepad.?.buttons & a_bit);
+
+    // +100 ms: timer releases Home and completes macro immediately.
+    const ev_rel_home = m.onMacroTimerExpiredEvents(t0 + 100 * ns_per_ms);
+    try testing.expect(ev_rel_home.gamepad != null);
+    try testing.expectEqual(@as(u64, 0), ev_rel_home.gamepad.?.buttons & (home_bit | a_bit));
+    try testing.expectEqual(@as(usize, 0), m.active_macros.items.len);
+}
+
+test "macro staggered gamepad taps overlap independently without clobbering" {
+    const allocator = testing.allocator;
+    var ctx = try makeMapper(
+        \\[[macro]]
+        \\name = "stagger"
+        \\steps = [
+        \\  { tap = "A" },
+        \\  { delay = 10 },
+        \\  { tap = "B" },
+        \\]
+        \\
+        \\[remap]
+        \\M1 = "macro:stagger"
+    , allocator);
+    defer ctx.deinit();
+    var m = &ctx.mapper;
+
+    const m1_mask = btnMask(.M1);
+    const a_bit = btnMask(.A);
+    const b_bit = btnMask(.B);
+    const ns_per_ms: i128 = std.time.ns_per_ms;
+    const t0: i128 = 1_000_000_000;
+
+    // t0: A pressed (holds 0..30 ms).
+    const ev0 = try m.apply(.{ .buttons = m1_mask }, 2, t0);
+    try testing.expectEqual(a_bit, ev0.gamepad.buttons & (a_bit | b_bit));
+
+    // t0 + 10 ms: B pressed (holds 10..40 ms); A must remain held!
+    const ev10 = m.onMacroTimerExpiredEvents(t0 + 10 * ns_per_ms);
+    try testing.expect(ev10.gamepad != null);
+    try testing.expectEqual(a_bit | b_bit, ev10.gamepad.?.buttons & (a_bit | b_bit));
+
+    // t0 + 30 ms: A releases while B remains held.
+    const ev30 = m.onMacroTimerExpiredEvents(t0 + 30 * ns_per_ms);
+    try testing.expect(ev30.gamepad != null);
+    try testing.expectEqual(b_bit, ev30.gamepad.?.buttons & (a_bit | b_bit));
+
+    // t0 + 40 ms: B releases.
+    const ev40 = m.onMacroTimerExpiredEvents(t0 + 40 * ns_per_ms);
+    try testing.expect(ev40.gamepad != null);
+    try testing.expectEqual(@as(u64, 0), ev40.gamepad.?.buttons & (a_bit | b_bit));
+}
+
+test "macro fast repeat_delay_ms <= 30 ms produces distinct press-release-press cycles" {
+    const allocator = testing.allocator;
+    const ns_per_ms: i128 = std.time.ns_per_ms;
+    const c_mask = btnMask(.C);
+    const a_bit = btnMask(.A);
+
+    for ([_]struct { repeat_ms: u32, half_ms: i128 }{
+        .{ .repeat_ms = 20, .half_ms = 10 },
+        .{ .repeat_ms = 30, .half_ms = 15 },
+    }) |case| {
+        const toml = try std.fmt.allocPrint(allocator,
+            \\[[macro]]
+            \\name = "turbo"
+            \\repeat_delay_ms = {d}
+            \\steps = [
+            \\  {{ tap = "A" }},
+            \\]
+            \\
+            \\[remap]
+            \\C = "macro:turbo"
+        , .{case.repeat_ms});
+        defer allocator.free(toml);
+
+        var ctx = try makeMapper(toml, allocator);
+        defer ctx.deinit();
+        var m = &ctx.mapper;
+        const t0: i128 = 1_000_000_000;
+
+        // First press at t0.
+        const ev0 = try m.apply(.{ .buttons = c_mask }, 2, t0);
+        try testing.expectEqual(a_bit, ev0.gamepad.buttons & a_bit);
+
+        // Release expires cleanly at half_ms before the next restart.
+        const rel1 = m.onMacroTimerExpiredEvents(t0 + case.half_ms * ns_per_ms);
+        try testing.expect(rel1.gamepad != null);
+        try testing.expectEqual(@as(u64, 0), rel1.gamepad.?.buttons & a_bit);
+
+        // Restart fires at repeat_ms: distinct rising edge 0 -> 1.
+        const press2 = m.onMacroTimerExpiredEvents(t0 + @as(i128, case.repeat_ms) * ns_per_ms);
+        try testing.expect(press2.gamepad != null);
+        try testing.expectEqual(a_bit, press2.gamepad.?.buttons & a_bit);
+
+        // Second release expires cleanly at repeat_ms + half_ms.
+        const rel2 = m.onMacroTimerExpiredEvents(t0 + (@as(i128, case.repeat_ms) + case.half_ms) * ns_per_ms);
+        try testing.expect(rel2.gamepad != null);
+        try testing.expectEqual(@as(u64, 0), rel2.gamepad.?.buttons & a_bit);
+    }
+}
+
+test "macro same-button delay=30 and 30ms multi-step repeat cycle keep distinct release edges" {
+    const allocator = testing.allocator;
+    const ns_per_ms: i128 = std.time.ns_per_ms;
+    const m1_mask = btnMask(.M1);
+    const a_bit = btnMask(.A);
+    const b_bit = btnMask(.B);
+    const t0: i128 = 1_000_000_000;
+
+    // Case 1: two taps of A separated by exactly 30 ms (e.g. macro_step_delay = 30).
+    {
+        var ctx = try makeMapper(
+            \\[[macro]]
+            \\name = "double_a"
+            \\steps = [
+            \\  { tap = "A" },
+            \\  { delay = 30 },
+            \\  { tap = "A" },
+            \\]
+            \\
+            \\[remap]
+            \\M1 = "macro:double_a"
+        , allocator);
+        defer ctx.deinit();
+        var m = &ctx.mapper;
+
+        const ev0 = try m.apply(.{ .buttons = m1_mask }, 2, t0);
+        try testing.expectEqual(a_bit, ev0.gamepad.buttons & a_bit);
+
+        // First A releases at +15 ms (before the second A at +30 ms).
+        const rel1 = m.onMacroTimerExpiredEvents(t0 + 15 * ns_per_ms);
+        try testing.expect(rel1.gamepad != null);
+        try testing.expectEqual(@as(u64, 0), rel1.gamepad.?.buttons & a_bit);
+
+        // Second A presses at +30 ms and finishes cleanly after 30 ms (+60 ms).
+        const press2 = m.onMacroTimerExpiredEvents(t0 + 30 * ns_per_ms);
+        try testing.expect(press2.gamepad != null);
+        try testing.expectEqual(a_bit, press2.gamepad.?.buttons & a_bit);
+
+        const rel2 = m.onMacroTimerExpiredEvents(t0 + 60 * ns_per_ms);
+        try testing.expect(rel2.gamepad != null);
+        try testing.expectEqual(@as(u64, 0), rel2.gamepad.?.buttons & a_bit);
+    }
+
+    // Case 2: multi-step repeat loop [tap A, delay 10, tap B] with repeat_delay_ms = 20 (30 ms cycle).
+    {
+        var ctx = try makeMapper(
+            \\[[macro]]
+            \\name = "ab_loop"
+            \\repeat_delay_ms = 20
+            \\steps = [
+            \\  { tap = "A" },
+            \\  { delay = 10 },
+            \\  { tap = "B" },
+            \\]
+            \\
+            \\[remap]
+            \\M1 = "macro:ab_loop"
+        , allocator);
+        defer ctx.deinit();
+        var m = &ctx.mapper;
+
+        const ev0 = try m.apply(.{ .buttons = m1_mask }, 2, t0);
+        try testing.expectEqual(a_bit, ev0.gamepad.buttons & (a_bit | b_bit));
+
+        // +10 ms: B starts while A is still held (A releases at +15 ms).
+        const ev10 = m.onMacroTimerExpiredEvents(t0 + 10 * ns_per_ms);
+        try testing.expect(ev10.gamepad != null);
+        try testing.expectEqual(a_bit | b_bit, ev10.gamepad.?.buttons & (a_bit | b_bit));
+
+        // +15 ms: A releases cleanly before next A at +30 ms.
+        const ev15 = m.onMacroTimerExpiredEvents(t0 + 15 * ns_per_ms);
+        try testing.expect(ev15.gamepad != null);
+        try testing.expectEqual(b_bit, ev15.gamepad.?.buttons & (a_bit | b_bit));
+
+        // +25 ms: B releases cleanly before next B at +40 ms.
+        const ev25 = m.onMacroTimerExpiredEvents(t0 + 25 * ns_per_ms);
+        try testing.expect(ev25.gamepad != null);
+        try testing.expectEqual(@as(u64, 0), ev25.gamepad.?.buttons & (a_bit | b_bit));
+
+        // +30 ms: A restarts on a clean 0 -> 1 edge.
+        const ev30 = m.onMacroTimerExpiredEvents(t0 + 30 * ns_per_ms);
+        try testing.expect(ev30.gamepad != null);
+        try testing.expectEqual(a_bit, ev30.gamepad.?.buttons & (a_bit | b_bit));
+    }
+}
+
+test "macro timer-origin delayed down LT emits analog floor while idle" {
+    const allocator = testing.allocator;
+    var ctx = try makeMapper(
+        \\[[macro]]
+        \\name = "delayed_lt"
+        \\steps = [
+        \\  { delay = 40 },
+        \\  { down = "LT" },
+        \\  { delay = 40 },
+        \\  { up = "LT" },
+        \\]
+        \\
+        \\[remap]
+        \\C = "macro:delayed_lt"
+    , allocator);
+    defer ctx.deinit();
+    var m = &ctx.mapper;
+
+    const c_mask = btnMask(.C);
+    const lt_bit = btnMask(.LT);
+    const ns_per_ms: i128 = std.time.ns_per_ms;
+    const t0: i128 = 1_000_000_000;
+
+    const ev0 = try m.apply(.{ .buttons = c_mask }, 16, t0);
+    try testing.expectEqual(@as(u64, 0), ev0.gamepad.buttons & lt_bit);
+    try testing.expectEqual(@as(u8, 0), ev0.gamepad.lt);
+
+    const ev_down = m.onMacroTimerExpiredEvents(t0 + 40 * ns_per_ms);
+    try testing.expect(ev_down.gamepad != null);
+    try testing.expectEqual(lt_bit, ev_down.gamepad.?.buttons & lt_bit);
+    try testing.expectEqual(@as(u8, 255), ev_down.gamepad.?.lt);
+
+    const ev_up = m.onMacroTimerExpiredEvents(t0 + 80 * ns_per_ms);
+    try testing.expect(ev_up.gamepad != null);
+    try testing.expectEqual(@as(u64, 0), ev_up.gamepad.?.buttons & lt_bit);
+    try testing.expectEqual(@as(u8, 0), ev_up.gamepad.?.lt);
+}
+
+test "macro pause_for_release drain completing on hold-layer deactivation emits post_tap LT and detaches pre-pause tap" {
+    const allocator = testing.allocator;
+    var ctx = try makeMapper(
+        \\[[macro]]
+        \\name = "release_tap"
+        \\steps = [
+        \\  { tap = "A" },
+        \\  "pause_for_release",
+        \\  { tap = "LT" },
+        \\]
+        \\
+        \\[[layer]]
+        \\name = "combo"
+        \\trigger = "LB"
+        \\activation = "hold"
+        \\hold_timeout = 50
+        \\
+        \\[layer.remap]
+        \\X = "macro:release_tap"
+    , allocator);
+    defer ctx.deinit();
+    var m = &ctx.mapper;
+
+    const lb_mask = btnMask(.LB);
+    const x_mask = btnMask(.X);
+    const a_bit = btnMask(.A);
+    const lt_bit = btnMask(.LT);
+    const ns_per_ms: i128 = std.time.ns_per_ms;
+    const t0: i128 = 1_000_000_000;
+
+    // Activate hold layer.
+    _ = try m.apply(.{ .buttons = lb_mask }, 16, t0);
+    _ = m.layer.onTimerExpired();
+    _ = try m.apply(.{ .buttons = lb_mask }, 4, t0 + ns_per_ms);
+
+    // Spawn macro while holding X: tap A starts, then parks at pause_for_release.
+    const ev_start = try m.apply(.{ .buttons = lb_mask | x_mask }, 4, t0 + 10 * ns_per_ms);
+    try testing.expectEqual(a_bit, ev_start.gamepad.buttons & a_bit);
+    try testing.expectEqual(@as(usize, 1), m.active_macros.items.len);
+
+    // Deactivate hold layer at +15 ms: waiting_for_release drains, executes tap LT,
+    // completes cleanly (done = true), detaches A, and emits both A and LT (+ lt=255).
+    const ev_deact = try m.apply(.{ .buttons = x_mask }, 4, t0 + 15 * ns_per_ms);
+    try testing.expectEqual(a_bit | lt_bit, ev_deact.gamepad.buttons & (a_bit | lt_bit));
+    try testing.expectEqual(@as(u8, 255), ev_deact.gamepad.lt);
+    try testing.expectEqual(@as(usize, 0), m.active_macros.items.len);
+
+    // +40 ms (30 ms after A): A releases while LT stays held.
+    const ev_rel_a = m.onMacroTimerExpiredEvents(t0 + 40 * ns_per_ms);
+    try testing.expect(ev_rel_a.gamepad != null);
+    try testing.expectEqual(@as(u64, 0), ev_rel_a.gamepad.?.buttons & a_bit);
+    try testing.expectEqual(lt_bit, ev_rel_a.gamepad.?.buttons & lt_bit);
+    try testing.expectEqual(@as(u8, 255), ev_rel_a.gamepad.?.lt);
+
+    // +45 ms (30 ms after LT): LT and analog floor release cleanly.
+    const ev_rel_lt = m.onMacroTimerExpiredEvents(t0 + 45 * ns_per_ms);
+    try testing.expect(ev_rel_lt.gamepad != null);
+    try testing.expectEqual(@as(u64, 0), ev_rel_lt.gamepad.?.buttons & (a_bit | lt_bit));
+    try testing.expectEqual(@as(u8, 0), ev_rel_lt.gamepad.?.lt);
 }

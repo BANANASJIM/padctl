@@ -17,7 +17,7 @@ fn btnBit(id: ButtonId) u64 {
     return @as(u64, 1) << @as(u6, @intCast(@intFromEnum(id)));
 }
 
-test "macro #99: tap LT saturates lt axis for one frame then releases" {
+test "macro #99: tap LT saturates lt axis until release timer expires" {
     const allocator = testing.allocator;
 
     var ctx = try h.makeMapper(
@@ -33,12 +33,17 @@ test "macro #99: tap LT saturates lt axis for one frame then releases" {
     defer ctx.deinit();
 
     const m1_bit = btnBit(.M1);
+    const ns_per_ms: i128 = std.time.ns_per_ms;
 
     const frame1 = try ctx.mapper.apply(.{ .buttons = m1_bit }, 16, 0);
     try testing.expectEqual(@as(u8, 255), frame1.gamepad.lt);
 
-    const frame2 = try ctx.mapper.apply(.{ .buttons = m1_bit }, 16, 16 * std.time.ns_per_ms);
-    try testing.expectEqual(@as(u8, 0), frame2.gamepad.lt);
+    const frame2 = try ctx.mapper.apply(.{ .buttons = m1_bit }, 16, 16 * ns_per_ms);
+    try testing.expectEqual(@as(u8, 255), frame2.gamepad.lt);
+
+    const released = ctx.mapper.onMacroTimerExpiredEvents(30 * ns_per_ms);
+    try testing.expect(released.gamepad != null);
+    try testing.expectEqual(@as(u8, 0), released.gamepad.?.lt);
 }
 
 test "macro #99: down LT holds lt at max across frames until up" {

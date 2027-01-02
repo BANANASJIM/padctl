@@ -3,7 +3,7 @@
 // variants; dropping non-.key variants produces no output for those steps.
 //
 // These tests verify:
-//   1. `{ tap = "LT" }` sets the LT bit then clears it next frame.
+//   1. `{ tap = "LT" }` reports LT in tap_release (unit) and holds LT until timer expiry (integration).
 //   2. `{ down = "A" }` / `{ up = "A" }` set and clear the A bit.
 //   3. `{ down = "RT" }` followed by layer switch (cancel) clears RT via
 //      emitPendingReleases — no leak.
@@ -179,8 +179,8 @@ test "macro: unknown target name silently skipped" {
 }
 
 // Integration-level test: full mapper path with a macro that emits a gamepad
-// button. Verifies the mapper correctly merges macro-injected bits into the
-// output GamepadState and clears tap bits on the next frame.
+// button. Verifies the mapper keeps the timed tap active across immediate
+// frames and clears it cleanly when the release timer expires.
 test "macro integration: macro:boost triggers LT via tap on output state" {
     const allocator = testing.allocator;
 
@@ -198,10 +198,15 @@ test "macro integration: macro:boost triggers LT via tap on output state" {
 
     const m1_idx = @intFromEnum(ButtonId.M1);
     const lt_bit = btnBit(.LT);
+    const ns_per_ms: i128 = std.time.ns_per_ms;
 
     const events1 = try ctx.mapper.apply(.{ .buttons = @as(u64, 1) << @as(u6, @intCast(m1_idx)) }, 16, 0);
     try testing.expectEqual(lt_bit, events1.gamepad.buttons & lt_bit);
 
-    const events2 = try ctx.mapper.apply(.{ .buttons = @as(u64, 1) << @as(u6, @intCast(m1_idx)) }, 16, 0);
-    try testing.expectEqual(@as(u64, 0), events2.gamepad.buttons & lt_bit);
+    const events2 = try ctx.mapper.apply(.{ .buttons = @as(u64, 1) << @as(u6, @intCast(m1_idx)) }, 16, 16 * ns_per_ms);
+    try testing.expectEqual(lt_bit, events2.gamepad.buttons & lt_bit);
+
+    const released = ctx.mapper.onMacroTimerExpiredEvents(30 * ns_per_ms);
+    try testing.expect(released.gamepad != null);
+    try testing.expectEqual(@as(u64, 0), released.gamepad.?.buttons & lt_bit);
 }
