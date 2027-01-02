@@ -1535,3 +1535,98 @@ test "gesture F-2: resolved single-tap gamepad bit survives same-frame layer tog
     try testing.expect(release.gamepad != null);
     try testing.expectEqual(@as(u64, 0), release.gamepad.?.buttons & b_bit);
 }
+
+test "e2e hold-layer gamepad tap survives same-wakeup multi-interface burst and releases on idle timer" {
+    const allocator = testing.allocator;
+    var ctx = try makeMapper(
+        \\[[layer]]
+        \\name = "aim"
+        \\trigger = "LM"
+        \\activation = "hold"
+        \\hold_timeout = 200
+        \\tap = "A"
+    , allocator);
+    defer ctx.deinit();
+    var m = &ctx.mapper;
+
+    const lm_mask = btnMask(.LM);
+    const a_bit = btnMask(.A);
+    const ns_per_ms: i128 = std.time.ns_per_ms;
+    const t0: i128 = 1_000_000_000;
+
+    // Press LM on IF1 (PENDING), then release LM on IF1 at +40 ms -> tap "A" fires.
+    _ = try m.apply(.{ .buttons = lm_mask, .buttons_mask = lm_mask }, 2, t0);
+    const release_ns = t0 + 40 * ns_per_ms;
+    const tap = try m.apply(.{ .buttons = 0, .buttons_mask = lm_mask }, 2, release_ns);
+    try testing.expectEqual(a_bit, tap.gamepad.buttons & a_bit);
+
+    // Same-wakeup IF0 standard report (dt_ms = 0, identical now_ns) must NOT drop A.
+    const if0_same_wakeup = try m.apply(.{ .buttons = 0, .buttons_mask = a_bit }, 0, release_ns);
+    try testing.expectEqual(a_bit, if0_same_wakeup.gamepad.buttons & a_bit);
+
+    // Interleaved IF0/IF1 reports over 100 ms keep A asserted.
+    for (1..11) |k| {
+        const ts = release_ns + @as(i128, @intCast(k * 10)) * ns_per_ms;
+        const ev = try m.apply(.{ .buttons = 0, .buttons_mask = a_bit }, 2, ts);
+        try testing.expectEqual(a_bit, ev.gamepad.buttons & a_bit);
+    }
+
+    // Idle device: with zero further physical reports, timer expiry at +120 ms emits clean release.
+    const expired = m.onMacroTimerExpiredEvents(release_ns + 120 * ns_per_ms);
+    try testing.expect(expired.gamepad != null);
+    try testing.expectEqual(@as(u64, 0), expired.gamepad.?.buttons & a_bit);
+}
+
+test "e2e hold-layer gamepad tap LT drives analog floor and re-press cancels prior pulse" {
+    const allocator = testing.allocator;
+    var ctx = try makeMapper(
+        \\[[layer]]
+        \\name = "aim"
+        \\trigger = "LM"
+        \\activation = "hold"
+        \\hold_timeout = 200
+        \\tap = "LT"
+    , allocator);
+    defer ctx.deinit();
+    var m = &ctx.mapper;
+
+    const lm_mask = btnMask(.LM);
+    const lt_bit = btnMask(.LT);
+    const ns_per_ms: i128 = std.time.ns_per_ms;
+    const t0: i128 = 1_000_000_000;
+
+    // Tap 1: LM press + quick release -> LT bit AND lt analog axis = 255.
+    _ = try m.apply(.{ .buttons = lm_mask }, 2, t0);
+    const rel1 = t0 + 30 * ns_per_ms;
+    const tap1 = try m.apply(.{ .buttons = 0 }, 2, rel1);
+    try testing.expectEqual(lt_bit, tap1.gamepad.buttons & lt_bit);
+    try testing.expectEqual(@as(u8, 255), tap1.gamepad.lt);
+
+    // Interleaved report keeps both digital bit and analog axis asserted.
+    const mid = try m.apply(.{}, 0, rel1 + 10 * ns_per_ms);
+    try testing.expectEqual(lt_bit, mid.gamepad.buttons & lt_bit);
+    try testing.expectEqual(@as(u8, 255), mid.gamepad.lt);
+
+    // Re-pressing LM at +20 ms cancels Tap 1 immediately (clean 1->0 gap before Tap 2).
+    const repress = try m.apply(.{ .buttons = lm_mask }, 2, rel1 + 20 * ns_per_ms);
+    try testing.expectEqual(@as(u64, 0), repress.gamepad.buttons & lt_bit);
+    try testing.expectEqual(@as(u8, 0), repress.gamepad.lt);
+
+    // Releasing LM at +40 ms starts Tap 2; Tap 1's cancelled deadline (+120 ms) must not cut Tap 2 short.
+    const rel2 = rel1 + 40 * ns_per_ms;
+    const tap2 = try m.apply(.{ .buttons = 0 }, 2, rel2);
+    try testing.expectEqual(lt_bit, tap2.gamepad.buttons & lt_bit);
+    try testing.expectEqual(@as(u8, 255), tap2.gamepad.lt);
+
+    const old_deadline = m.onMacroTimerExpiredEvents(rel1 + 120 * ns_per_ms);
+    try testing.expect(old_deadline.gamepad == null);
+    const still_held = try m.apply(.{}, 2, rel1 + 121 * ns_per_ms);
+    try testing.expectEqual(lt_bit, still_held.gamepad.buttons & lt_bit);
+    try testing.expectEqual(@as(u8, 255), still_held.gamepad.lt);
+
+    // Tap 2 releases cleanly at rel2 + 120 ms.
+    const done = m.onMacroTimerExpiredEvents(rel2 + 120 * ns_per_ms);
+    try testing.expect(done.gamepad != null);
+    try testing.expectEqual(@as(u64, 0), done.gamepad.?.buttons & lt_bit);
+    try testing.expectEqual(@as(u8, 0), done.gamepad.?.lt);
+}

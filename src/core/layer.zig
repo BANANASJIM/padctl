@@ -9,6 +9,7 @@ pub const LayerAction = struct {
     arm_timer_ms: ?u64 = null,
     disarm_timer: bool = false,
     tap_event: ?RemapTarget = null,
+    tap_src_idx: ?u6 = null,
     active_changed: bool = false,
 };
 
@@ -121,7 +122,10 @@ pub const LayerState = struct {
                         null;
                     const res = self.onTriggerRelease(tap_target, now_ns);
                     if (res.disarm_timer) action.disarm_timer = true;
-                    if (res.tap_event) |ev| action.tap_event = ev;
+                    if (res.tap_event) |ev| {
+                        action.tap_event = ev;
+                        action.tap_src_idx = @intCast(@intFromEnum(trigger_id));
+                    }
                     if (res.layer_activated or res.layer_deactivated) action.active_changed = true;
                 }
             } else if (std.mem.eql(u8, cfg.activation, "toggle")) {

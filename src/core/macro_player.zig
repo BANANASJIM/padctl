@@ -44,12 +44,6 @@ pub const MacroPlayer = struct {
     // for now_ns to reach this deadline before restarting from step_index = 0.
     // Same gating mechanism as next_step_eligible_at_ns.
     awaiting_restart_at_ns: ?i128,
-    // Tap bits this still-active player contributed to the mapper's
-    // macro_timer_tap_pending at its last timer expiry (e.g. repeat restarts).
-    // Used to distinguish a completed macro's staged tap (which must survive a
-    // same-frame layer transition) from a still-live player's staged tap (which
-    // is discarded when the layer cancels the player).
-    staged_timer_taps: u64 = 0,
 
     pub fn init(m: *const Macro, token: u32, src_idx: u6) MacroPlayer {
         return .{
@@ -72,11 +66,12 @@ pub const MacroPlayer = struct {
     ///
     /// injected_buttons: mapper-owned bitmask for synthesized gamepad bits; tap/down/up
     ///   of a .gamepad_button target set or clear bits here.
-    /// pending_tap_release: tap bits ORed by this frame; mapper clears them next frame
-    ///   (same cadence as the remap tap path — see mapper.emitTapEvent).
-    /// axes: analog LT/RT floor for this frame. `.tap` raises the
-    ///   floor for one frame; `.down`/`.up` flip the player's held-axis state
-    ///   which is re-asserted every frame until cancelled.
+    /// pending_tap_release: tap bits ORed by this step; mapper arms timed
+    ///   release tokens for them so pulses survive multi-interface bursts and
+    ///   release reliably on idle devices.
+    /// axes: analog LT/RT floor for this step call; `.down`/`.up` flip the
+    ///   player's held-axis state, while `.tap` LT/RT is sustained by the mapper
+    ///   across the timed gamepad tap release window.
     pub fn step(
         self: *MacroPlayer,
         aux: *AuxEventList,
