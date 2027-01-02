@@ -432,6 +432,29 @@ fn printInputGroupHint() void {
     ) catch {};
 }
 
+pub fn cleanupSteamOsUserLocalInstall(allocator: std.mem.Allocator, home: []const u8) !void {
+    const legacy_files = [_][]const u8{
+        "/.config/systemd/user/padctl.service",
+        "/.config/systemd/user/padctl-resume.service",
+        "/.local/bin/padctl",
+        "/.local/bin/padctl-capture",
+        "/.local/bin/padctl-debug",
+        "/.local/bin/padctl-reconnect",
+        "/.local/bin/padctl-reconnect-launch",
+    };
+    for (legacy_files) |suffix| {
+        const path = try std.fmt.allocPrint(allocator, "{s}{s}", .{ home, suffix });
+        defer allocator.free(path);
+        std.fs.deleteFileAbsolute(path) catch continue;
+        _ = std.posix.write(std.posix.STDOUT_FILENO, "  removed ") catch {};
+        _ = std.posix.write(std.posix.STDOUT_FILENO, path) catch {};
+        _ = std.posix.write(std.posix.STDOUT_FILENO, "\n") catch {};
+    }
+    const legacy_share = try std.fmt.allocPrint(allocator, "{s}/.local/share/padctl", .{home});
+    defer allocator.free(legacy_share);
+    std.fs.deleteTreeAbsolute(legacy_share) catch {};
+}
+
 pub fn uninstall(allocator: std.mem.Allocator, opts: InstallOptions) !void {
     const real_uid = std.os.linux.getuid();
     const effective_uid: u32 = test_euid_override orelse @intCast(real_uid);
@@ -447,15 +470,7 @@ pub fn uninstall(allocator: std.mem.Allocator, opts: InstallOptions) !void {
         .prefix = opts.prefix,
     });
 
-    var target_home: ?[]const u8 = null;
-    defer if (target_home) |home| allocator.free(home);
     const sudo_user = std.posix.getenv("SUDO_USER");
-    if (is_root and scope == .user and sudo_user != null and sudo_user.?.len != 0) {
-        target_home = try migration.resolveTargetHome(allocator);
-    }
-    const user_home = target_home orelse std.posix.getenv("HOME");
-    const user_xdg_data_home = targetUserXdgDataHome(target_home, std.posix.getenv("XDG_DATA_HOME"));
-
     const effective_user_service = opts.user_service orelse (scope == .user);
     if (scope == .system and !is_root) {
         _ = std.posix.write(std.posix.STDERR_FILENO, "error: system-wide uninstall requires root — use: sudo padctl uninstall\n") catch {};
@@ -471,6 +486,16 @@ pub fn uninstall(allocator: std.mem.Allocator, opts: InstallOptions) !void {
 
     const immutable_kind = detectImmutableOs(allocator, if (destdir.len > 0) destdir else "");
     const effective_immutable = opts.immutable or (immutable_kind != .none and !opts.no_immutable);
+
+    var target_home: ?[]const u8 = null;
+    defer if (target_home) |home| allocator.free(home);
+    if (is_root and sudo_user != null and sudo_user.?.len != 0 and
+        (scope == .user or immutable_kind == .steamos))
+    {
+        target_home = try migration.resolveTargetHome(allocator);
+    }
+    const user_home = target_home orelse std.posix.getenv("HOME");
+    const user_xdg_data_home = targetUserXdgDataHome(target_home, std.posix.getenv("XDG_DATA_HOME"));
 
     const prefix = if (effective_immutable and std.mem.eql(u8, opts.prefix, "/usr"))
         "/usr/local"
@@ -603,6 +628,15 @@ pub fn uninstall(allocator: std.mem.Allocator, opts: InstallOptions) !void {
                     _ = std.posix.write(std.posix.STDOUT_FILENO, "\n") catch {};
                 } else |_| {}
             }
+        }
+    }
+
+    // SteamOS installs made before /var/usrlocal was available could fall back
+    // to the invoking user's ~/.local prefix. Remove those legacy artifacts
+    // when uninstall is invoked through sudo on SteamOS.
+    if (is_root and immutable_kind == .steamos) {
+        if (target_home) |home| {
+            try cleanupSteamOsUserLocalInstall(allocator, home);
         }
     }
 
