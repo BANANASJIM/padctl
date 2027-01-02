@@ -444,3 +444,159 @@ test "DeviceInstance native Edge rolls back post-route failure through DESTROY t
     try testing.expect(responder.sent_stop.load(.acquire));
     try testing.expect(!responder.failed.load(.acquire));
 }
+
+test "DeviceInstance native Edge Vader 5 skips idle IF0 reports while emitting IMU and button edges" {
+    if (builtin.os.tag != .linux) return error.SkipZigTest;
+    const allocator = testing.allocator;
+
+    var parsed = try device_config.parseFile(allocator, "devices/flydigi/vader5.toml");
+    defer parsed.deinit();
+    try testing.expect(device_config.selectOutputProfile(&parsed.value, "dualsense-edge-native"));
+    // Skip vendor init ACK handshake and /dev/uinput aux creation so this Layer 1
+    // test runs unprivileged while exercising the real vader5 IF1+IF0 reports and EdgeRuntime.
+    parsed.value.device.init = null;
+    parsed.value.output.?.aux = null;
+
+    var if1 = [_]u8{0} ** 32;
+    if1[0] = 0x5a;
+    if1[1] = 0xa5;
+    if1[2] = 0xef;
+    std.mem.writeInt(i16, if1[17..19], 900, .little); // gyro_x
+    std.mem.writeInt(i16, if1[23..25], 8192, .little); // accel_x
+
+    var if0_idle = [_]u8{0} ** 20;
+    if0_idle[1] = 0x14;
+    var if0_a = if0_idle;
+    std.mem.writeInt(u16, if0_a[2..4], 1 << 12, .little); // A
+
+    // EventLoop drains devices[0] (2 IF1 IMU frames) before devices[1]
+    // (8 identical idle IF0 frames followed by 1 IF0 A-press).
+    const if1_frames = [_][]const u8{ &if1, &if1 };
+    const if0_frames = [_][]const u8{
+        &if0_idle, &if0_idle, &if0_idle, &if0_idle,
+        &if0_idle, &if0_idle, &if0_idle, &if0_idle,
+        &if0_a,
+    };
+    var mock_if1 = try MockDeviceIO.init(allocator, &if1_frames);
+    defer mock_if1.deinit();
+    var mock_if0 = try MockDeviceIO.init(allocator, &if0_frames);
+    defer mock_if0.deinit();
+
+    const devices = try allocator.alloc(DeviceIO, 2);
+    var devices_transferred = false;
+    errdefer if (!devices_transferred) allocator.free(devices);
+    devices[0] = mock_if1.deviceIO();
+    devices[1] = mock_if0.deviceIO();
+
+    const pair = try socketPair();
+    var primary_fd_consumed = false;
+    errdefer if (!primary_fd_consumed) posix.close(pair[0]);
+    defer posix.close(pair[1]);
+    var counter: u16 = 0;
+    var instance = try DeviceInstance.init(
+        allocator,
+        &parsed.value,
+        null,
+        "vader5-multi-if",
+        &counter,
+        .{
+            .test_primary_uhid_fd = pair[0],
+            .test_primary_uhid_fd_consumed = &primary_fd_consumed,
+            .test_devices_override = devices,
+        },
+    );
+    devices_transferred = true;
+    var live = true;
+    defer if (live) {
+        sendStop(pair[1]) catch {};
+        instance.deinit();
+    };
+
+    // Consume CREATE2 from init.
+    var scratch: [uhid.UHID_EVENT_SIZE]u8 = undefined;
+    const create_ev = try readEvent(pair[1], &scratch);
+    try testing.expectEqual(uhid.UHID_CREATE2, std.mem.readInt(u32, create_ev[0..4], .little));
+
+    // Signal both mocks BEFORE spawning the EventLoop thread so write(pipe_w)
+    // happens-before MockDeviceIO.read() closes pipe_w when exhausted.
+    try mock_if1.signal();
+    try mock_if0.signal();
+
+    const Runner = struct {
+        inst: *DeviceInstance,
+        fn run(self: *@This()) void {
+            self.inst.run() catch {};
+        }
+    };
+    var runner = Runner{ .inst = &instance };
+    const runner_thread = try std.Thread.spawn(.{}, Runner.run, .{&runner});
+    var runner_joined = false;
+    defer if (!runner_joined) {
+        instance.stop();
+        runner_thread.join();
+    };
+
+    // Wait for the 3 expected UHID_INPUT2 packets (2 IF1 IMU + 1 IF0 A-press)
+    // using CLOCK_MONOTONIC, then stop EventLoop and drain before DESTROY.
+    var packets: [16][64]u8 = undefined;
+    var input_count: usize = 0;
+    const start_ts = try posix.clock_gettime(.MONOTONIC);
+    const start_ns: i128 = @as(i128, start_ts.sec) * std.time.ns_per_s + start_ts.nsec;
+    const deadline_ns: i128 = start_ns + 2 * std.time.ns_per_s;
+    while (true) {
+        const now_ts = try posix.clock_gettime(.MONOTONIC);
+        const now_ns: i128 = @as(i128, now_ts.sec) * std.time.ns_per_s + now_ts.nsec;
+        if (now_ns >= deadline_ns) break;
+        var pfd = [_]posix.pollfd{.{ .fd = pair[1], .events = posix.POLL.IN, .revents = 0 }};
+        const ready = try posix.poll(&pfd, 25);
+        if (ready == 0) {
+            if (input_count >= 3) break;
+            continue;
+        }
+        const n = posix.read(pair[1], &scratch) catch |err| switch (err) {
+            error.WouldBlock => continue,
+            else => return err,
+        };
+        if (n == 0) break;
+        if (n < 4) continue;
+        if (std.mem.readInt(u32, scratch[0..4], .little) != uhid.UHID_INPUT2) continue;
+        const size: usize = std.mem.readInt(u16, scratch[4..6], .little);
+        try testing.expectEqual(@as(usize, 64), size);
+        if (input_count < packets.len) @memcpy(&packets[input_count], scratch[6 .. 6 + size]);
+        input_count += 1;
+    }
+
+    instance.stop();
+    runner_thread.join();
+    runner_joined = true;
+
+    while (true) {
+        const n = posix.read(pair[1], &scratch) catch |err| switch (err) {
+            error.WouldBlock => break,
+            else => return err,
+        };
+        if (n < 4) break;
+        if (std.mem.readInt(u32, scratch[0..4], .little) != uhid.UHID_INPUT2) continue;
+        const size: usize = std.mem.readInt(u16, scratch[4..6], .little);
+        try testing.expectEqual(@as(usize, 64), size);
+        if (input_count < packets.len) @memcpy(&packets[input_count], scratch[6 .. 6 + size]);
+        input_count += 1;
+    }
+
+    var responder = DestroyResponder{ .fd = pair[1] };
+    const responder_thread = try std.Thread.spawn(.{}, DestroyResponder.run, .{&responder});
+    instance.deinit();
+    live = false;
+    responder_thread.join();
+    try testing.expect(responder.saw_destroy.load(.acquire));
+    try testing.expect(!responder.failed.load(.acquire));
+
+    // Exactly 3 UHID_INPUT2 reports: 2 IF1 IMU frames (A=0) + 1 IF0 A-press (all 8 idle IF0 skipped).
+    try testing.expectEqual(@as(usize, 3), input_count);
+    for (packets[0..2]) |pkt| {
+        try testing.expectEqual(@as(i16, 900), std.mem.readInt(i16, pkt[16..18], .little));
+        try testing.expectEqual(@as(u8, 0), pkt[8] & 0x20);
+    }
+    try testing.expectEqual(@as(i16, 900), std.mem.readInt(i16, packets[2][16..18], .little));
+    try testing.expectEqual(@as(u8, 0x20), packets[2][8] & 0x20);
+}

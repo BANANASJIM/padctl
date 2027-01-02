@@ -489,15 +489,31 @@ fn compileReport(report: *const ReportConfig) CompiledReport {
 pub const Interpreter = struct {
     compiled: [MAX_REPORTS]CompiledReport,
     report_count: u8,
+    has_imu_report: bool = false,
 
     pub fn init(config: *const DeviceConfig) Interpreter {
-        var self = Interpreter{ .compiled = undefined, .report_count = 0 };
+        var self = Interpreter{ .compiled = undefined, .report_count = 0, .has_imu_report = false };
         for (config.report) |*report| {
             if (self.report_count >= MAX_REPORTS) break;
-            self.compiled[self.report_count] = compileReport(report);
+            const cr = compileReport(report);
+            for (cr.fields[0..cr.field_count]) |cf| {
+                switch (cf.tag) {
+                    .gyro_x, .gyro_y, .gyro_z, .accel_x, .accel_y, .accel_z => {
+                        self.has_imu_report = true;
+                        break;
+                    },
+                    else => {},
+                }
+            }
+            self.compiled[self.report_count] = cr;
             self.report_count += 1;
         }
         return self;
+    }
+
+    /// True if any declared [[report]] carries gyro or accelerometer fields.
+    pub fn hasImuReport(self: *const Interpreter) bool {
+        return self.has_imu_report;
     }
 
     /// Pure: no I/O and no state between calls. Stale-report filtering is done

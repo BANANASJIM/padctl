@@ -377,6 +377,8 @@ fn quiesceTimersAndRumbleImpl(
     self.pending_rumble_deadline_ns = null;
     self.pending_rumble_retry_count = 0;
     self.pending_rumble_generation = 0;
+    self.last_emitted_gamepad = null;
+    self.seen_imu_this_run = false;
     if (dcfg) |cfg| {
         std.debug.assert(!self.rumble_writer.isRunning());
         _ = emitRumbleFrame(devices, alloc, cfg, 0, 0, tag, null, 0, 0);
@@ -535,6 +537,14 @@ pub const EventLoop = struct {
     /// Last successfully emitted virtual button mask. Diagnostic tracing uses
     /// it to log output edges without flooding dumps with axis-only frames.
     diagnostic_output_buttons: u64 = 0,
+    /// Last successfully emitted primary gamepad state for the current run or
+    /// device binding. Used to skip redundant non-IMU emits on devices that
+    /// also carry an IMU stream while preserving continuous UHID/hidraw
+    /// liveness on single-report non-IMU devices.
+    last_emitted_gamepad: ?state.GamepadState = null,
+    /// True once any IMU-bearing delta (including plugin-synthesized IMU) has
+    /// been observed during the current run or device binding.
+    seen_imu_this_run: bool = false,
 
     pub fn init() !EventLoop {
         var mask = posix.sigemptyset();
@@ -637,6 +647,42 @@ pub const EventLoop = struct {
         self.fd_count += 1;
     }
 
+    fn deltaHasImu(delta: GamepadStateDelta) bool {
+        return delta.gyro_x != null or delta.gyro_y != null or delta.gyro_z != null or
+            delta.accel_x != null or delta.accel_y != null or delta.accel_z != null;
+    }
+
+    fn emitDeltaOutputs(
+        self: *EventLoop,
+        ctx: EventLoopContext,
+        out_state: state.GamepadState,
+        has_imu: bool,
+        now: i128,
+    ) bool {
+        if (has_imu and ctx.wasm_plugin != null and ctx.wasm_override_report) self.seen_imu_this_run = true;
+        // Skip unchanged non-IMU frames only when an IMU stream exists to keep
+        // stateless hidraw/UHID readers fed; non-IMU devices keep emitting.
+        const has_imu_stream = ctx.interpreter.hasImuReport() or self.seen_imu_this_run;
+        const skip_unchanged_non_imu = has_imu_stream and !has_imu and
+            self.last_emitted_gamepad != null and
+            std.meta.eql(self.last_emitted_gamepad.?, out_state);
+        if (!skip_unchanged_non_imu) {
+            self.emitGamepadOutput(ctx, out_state, now, "input") catch |err| {
+                std.log.err("output.emit failed: {}", .{err});
+                return false;
+            };
+        }
+        if (has_imu) {
+            if (ctx.imu_output) |imu_out| {
+                imu_out.emit(out_state) catch |err| {
+                    std.log.warn("imu emit failed: {}", .{err});
+                };
+            }
+        }
+        if (ctx.touchpad_output) |tp| tp.emitTouch(out_state) catch {};
+        return true;
+    }
+
     /// Apply one input delta: state, mapper, then every output. `raw` is the
     /// report it came from (empty for a synthesized neutral frame).
     fn dispatchInputDelta(
@@ -648,6 +694,7 @@ pub const EventLoop = struct {
         dt_ms: u32,
         now: i128,
     ) void {
+        const has_imu = deltaHasImu(delta);
         const input_buttons_before = self.gamepad_state.buttons;
         self.gamepad_state.applyDelta(delta);
         input_trace.logInputEdge(
@@ -669,31 +716,13 @@ pub const EventLoop = struct {
                 .disarm => disarmTimer(self.timer_fd),
             };
             if (events.chord_switch_request) |idx| dispatchChordSwitch(idx);
-            self.emitGamepadOutput(ctx, events.gamepad, now, "input") catch |err| {
-                std.log.err("output.emit failed: {}", .{err});
-                return;
-            };
-            if (ctx.imu_output) |imu_out| {
-                imu_out.emit(events.gamepad) catch |err| {
-                    std.log.warn("imu emit failed: {}", .{err});
-                };
-            }
-            if (ctx.touchpad_output) |tp| tp.emitTouch(events.gamepad) catch {};
+            if (!self.emitDeltaOutputs(ctx, events.gamepad, has_imu, now)) return;
             if (ctx.aux_output) |ao| {
                 if (events.aux.len > 0) ao.emitAux(events.aux.slice()) catch {};
             }
         } else {
             self.gamepad_state.synthesizeDpadAxes();
-            self.emitGamepadOutput(ctx, self.gamepad_state, now, "input") catch |err| {
-                std.log.err("output.emit failed: {}", .{err});
-                return;
-            };
-            if (ctx.imu_output) |imu_out| {
-                imu_out.emit(self.gamepad_state) catch |err| {
-                    std.log.warn("imu emit failed: {}", .{err});
-                };
-            }
-            if (ctx.touchpad_output) |tp| tp.emitTouch(self.gamepad_state) catch {};
+            _ = self.emitDeltaOutputs(ctx, self.gamepad_state, has_imu, now);
         }
     }
 
@@ -705,6 +734,7 @@ pub const EventLoop = struct {
         cause: []const u8,
     ) OutputEmitError!void {
         try ctx.output.emit(gamepad);
+        self.last_emitted_gamepad = gamepad;
         input_trace.logOutputEdge(
             ctx.device_tag,
             cause,
@@ -725,6 +755,8 @@ pub const EventLoop = struct {
         self.report_watch = [_]report_watch.ReportWatch{.{}} ** MAX_DEVICE_INTERFACES;
         self.sequence_gate.reset();
         self.disarmSequenceTimer();
+        self.last_emitted_gamepad = null;
+        self.seen_imu_this_run = false;
     }
 
     /// `.fresh` for reports without a `sequence` key. Keeps the silence timer
@@ -1085,6 +1117,8 @@ pub const EventLoop = struct {
         // run() is re-entered on startup, mapping switch and reconnect.
         self.syncOutputState(ctx, true);
         self.last_ts = monotonicNs();
+        self.last_emitted_gamepad = null;
+        self.seen_imu_this_run = false;
 
         const timeout: ?posix.timespec = if (ctx.poll_timeout_ms) |ms|
             .{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) }
@@ -2941,4 +2975,284 @@ test "event_loop: stick mouse displacement matches across single vs dual-interfa
 
     try testing.expect(rel_single > 0);
     try testing.expectEqual(rel_single, rel_dual);
+}
+
+test "event_loop: unchanged non-IMU IF0 reports are skipped while IF1 IMU and IF0 button edges emit" {
+    const allocator = testing.allocator;
+    const parsed = try device_mod.parseFile(allocator, "devices/flydigi/vader5.toml");
+    defer parsed.deinit();
+    const interp = Interpreter.init(&parsed.value);
+
+    var primary_out = MockOutput.init(allocator);
+    defer primary_out.deinit();
+    var imu_out = MockOutput.init(allocator);
+    defer imu_out.deinit();
+
+    var loop = try EventLoop.initManaged();
+    defer loop.deinit();
+    var devs = [_]DeviceIO{};
+    const ctx = EventLoopContext{
+        .devices = &devs,
+        .interpreter = &interp,
+        .output = primary_out.outputDevice(),
+        .imu_output = imu_out.outputDevice(),
+    };
+
+    var if1 = [_]u8{0} ** 32;
+    if1[0] = 0x5a;
+    if1[1] = 0xa5;
+    if1[2] = 0xef;
+    std.mem.writeInt(i16, if1[17..19], 1200, .little); // gyro_x
+    std.mem.writeInt(i16, if1[23..25], 8192, .little); // accel_x
+
+    var if0_idle = [_]u8{0} ** 20;
+    if0_idle[1] = 0x14;
+
+    var if0_a = if0_idle;
+    std.mem.writeInt(u16, if0_a[2..4], 1 << 12, .little); // A
+
+    const ms = std.time.ns_per_ms;
+    const d_if1 = (try interp.processReport(1, &if1)).?;
+    const d_if0_idle = (try interp.processReport(0, &if0_idle)).?;
+    const d_if0_a = (try interp.processReport(0, &if0_a)).?;
+
+    // 1. First IF1 IMU frame emits to both primary and IMU outputs.
+    loop.dispatchInputDelta(ctx, d_if1, 1, &if1, 1, 1 * ms);
+    try testing.expectEqual(@as(usize, 1), primary_out.emitted.items.len);
+    try testing.expectEqual(@as(usize, 1), imu_out.emitted.items.len);
+
+    // 2. Ten idle IF0 reports (no IMU, no button change) emit nothing to primary or IMU.
+    for (0..10) |k| {
+        loop.dispatchInputDelta(ctx, d_if0_idle, 0, &if0_idle, 0, @as(i128, @intCast(k + 2)) * ms);
+    }
+    try testing.expectEqual(@as(usize, 1), primary_out.emitted.items.len);
+    try testing.expectEqual(@as(usize, 1), imu_out.emitted.items.len);
+
+    // 3. IF0 button-A press emits immediately to primary, but never to IMU.
+    loop.dispatchInputDelta(ctx, d_if0_a, 0, &if0_a, 1, 12 * ms);
+    try testing.expectEqual(@as(usize, 2), primary_out.emitted.items.len);
+    try testing.expectEqual(@as(usize, 1), imu_out.emitted.items.len);
+    const a_bit: u64 = @as(u64, 1) << @intFromEnum(state.ButtonId.A);
+    try testing.expectEqual(a_bit, primary_out.emitted.items[1].buttons & a_bit);
+
+    // 4. Repeated identical IF0 with A still held emits nothing.
+    loop.dispatchInputDelta(ctx, d_if0_a, 0, &if0_a, 1, 13 * ms);
+    try testing.expectEqual(@as(usize, 2), primary_out.emitted.items.len);
+    try testing.expectEqual(@as(usize, 1), imu_out.emitted.items.len);
+
+    // 5. Stationary identical IF1 IMU frame ALWAYS emits to both primary and IMU.
+    loop.dispatchInputDelta(ctx, d_if1, 1, &if1, 1, 14 * ms);
+    try testing.expectEqual(@as(usize, 3), primary_out.emitted.items.len);
+    try testing.expectEqual(@as(usize, 2), imu_out.emitted.items.len);
+    try testing.expectEqual(a_bit, primary_out.emitted.items[2].buttons & a_bit);
+}
+
+test "event_loop: mapper path skips unchanged non-IMU IF0 reports and gates imu_output" {
+    const allocator = testing.allocator;
+    const parsed = try device_mod.parseFile(allocator, "devices/flydigi/vader5.toml");
+    defer parsed.deinit();
+    const interp = Interpreter.init(&parsed.value);
+
+    const mapping_parsed = try mapping_mod.parseString(allocator,
+        \\[remap]
+        \\A = "B"
+    );
+    defer mapping_parsed.deinit();
+
+    var primary_out = MockOutput.init(allocator);
+    defer primary_out.deinit();
+    var imu_out = MockOutput.init(allocator);
+    defer imu_out.deinit();
+
+    var loop = try EventLoop.initManaged();
+    defer loop.deinit();
+    var m = try mapper_mod.Mapper.init(&mapping_parsed.value, loop.macro_timer_fd, allocator);
+    defer m.deinit();
+
+    var devs = [_]DeviceIO{};
+    const ctx = EventLoopContext{
+        .devices = &devs,
+        .interpreter = &interp,
+        .output = primary_out.outputDevice(),
+        .imu_output = imu_out.outputDevice(),
+        .mapper = &m,
+    };
+
+    var if1 = [_]u8{0} ** 32;
+    if1[0] = 0x5a;
+    if1[1] = 0xa5;
+    if1[2] = 0xef;
+    std.mem.writeInt(i16, if1[17..19], 500, .little);
+
+    var if0_idle = [_]u8{0} ** 20;
+    if0_idle[1] = 0x14;
+    var if0_a = if0_idle;
+    std.mem.writeInt(u16, if0_a[2..4], 1 << 12, .little);
+
+    const d_if1 = (try interp.processReport(1, &if1)).?;
+    const d_if0_idle = (try interp.processReport(0, &if0_idle)).?;
+    const d_if0_a = (try interp.processReport(0, &if0_a)).?;
+
+    const ms = std.time.ns_per_ms;
+    loop.dispatchInputDelta(ctx, d_if1, 1, &if1, 1, 1 * ms);
+    try testing.expectEqual(@as(usize, 1), primary_out.emitted.items.len);
+    try testing.expectEqual(@as(usize, 1), imu_out.emitted.items.len);
+
+    // Idle IF0 reports skipped.
+    for (0..5) |k| {
+        loop.dispatchInputDelta(ctx, d_if0_idle, 0, &if0_idle, 0, @as(i128, @intCast(k + 2)) * ms);
+    }
+    try testing.expectEqual(@as(usize, 1), primary_out.emitted.items.len);
+    try testing.expectEqual(@as(usize, 1), imu_out.emitted.items.len);
+
+    // A pressed on IF0 remaps to B and emits immediately to primary, not IMU.
+    loop.dispatchInputDelta(ctx, d_if0_a, 0, &if0_a, 1, 7 * ms);
+    try testing.expectEqual(@as(usize, 2), primary_out.emitted.items.len);
+    try testing.expectEqual(@as(usize, 1), imu_out.emitted.items.len);
+    const b_bit: u64 = @as(u64, 1) << @intFromEnum(state.ButtonId.B);
+    try testing.expectEqual(b_bit, primary_out.emitted.items[1].buttons & b_bit);
+
+    // Rebind clears the emit baseline so the next non-IMU frame emits fresh.
+    loop.device_count = 0;
+    try loop.rebindDevices(&devs);
+    loop.dispatchInputDelta(ctx, d_if0_a, 0, &if0_a, 1, 8 * ms);
+    try testing.expectEqual(@as(usize, 3), primary_out.emitted.items.len);
+    try testing.expectEqual(@as(usize, 1), imu_out.emitted.items.len);
+
+    // Sequence-gate neutralDelta carries zeroed IMU fields -> emits to both outputs.
+    loop.dispatchInputDelta(ctx, sequence_gate.neutralDelta(), 0, &.{}, 1, 9 * ms);
+    try testing.expectEqual(@as(usize, 4), primary_out.emitted.items.len);
+    try testing.expectEqual(@as(usize, 2), imu_out.emitted.items.len);
+
+    // quiesceTimersAndRumble clears the emit baseline so the next non-IMU frame emits.
+    loop.quiesceTimersAndRumble(&devs, allocator, null, "test");
+    loop.dispatchInputDelta(ctx, d_if0_a, 0, &if0_a, 1, 10 * ms);
+    try testing.expectEqual(@as(usize, 5), primary_out.emitted.items.len);
+    try testing.expectEqual(@as(usize, 2), imu_out.emitted.items.len);
+}
+
+test "event_loop: single-report non-IMU device preserves continuous emits for UHID/hidraw" {
+    const allocator = testing.allocator;
+    const parsed = try device_mod.parseString(allocator, minimal_toml);
+    defer parsed.deinit();
+    const interp = Interpreter.init(&parsed.value);
+    try testing.expect(!interp.hasImuReport());
+
+    var primary_out = MockOutput.init(allocator);
+    defer primary_out.deinit();
+    var imu_out = MockOutput.init(allocator);
+    defer imu_out.deinit();
+
+    var loop = try EventLoop.initManaged();
+    defer loop.deinit();
+    var devs = [_]DeviceIO{};
+    const ctx = EventLoopContext{
+        .devices = &devs,
+        .interpreter = &interp,
+        .output = primary_out.outputDevice(),
+        .imu_output = imu_out.outputDevice(),
+    };
+
+    const raw = [_]u8{ 0x01, 0x00, 0x00 };
+    const delta = (try interp.processReport(0, &raw)).?;
+    const ms = std.time.ns_per_ms;
+
+    // Identical frames must continue emitting when no IMU stream exists.
+    for (0..5) |k| {
+        loop.dispatchInputDelta(ctx, delta, 0, &raw, 2, @as(i128, @intCast(k + 1)) * ms);
+    }
+    try testing.expectEqual(@as(usize, 5), primary_out.emitted.items.len);
+    try testing.expectEqual(@as(usize, 0), imu_out.emitted.items.len);
+}
+
+test "event_loop: emit failure leaves baseline unchanged and aux still fires when primary skipped" {
+    const allocator = testing.allocator;
+    const parsed = try device_mod.parseFile(allocator, "devices/flydigi/vader5.toml");
+    defer parsed.deinit();
+    const interp = Interpreter.init(&parsed.value);
+    try testing.expect(interp.hasImuReport());
+
+    const mapping_parsed = try mapping_mod.parseString(allocator,
+        \\[remap]
+        \\A = "KEY_SPACE"
+    );
+    defer mapping_parsed.deinit();
+
+    const FlakyOutput = struct {
+        fail_next: bool = false,
+        count: usize = 0,
+        fn emit(ptr: *anyopaque, _: state.GamepadState) OutputEmitError!void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            if (self.fail_next) {
+                self.fail_next = false;
+                return error.WriteFailed;
+            }
+            self.count += 1;
+        }
+        fn pollFf(_: *anyopaque) uinput.PollFfError!?uinput.FfEvent {
+            return null;
+        }
+        fn close(_: *anyopaque) void {}
+        const vtable = OutputDevice.VTable{ .emit = emit, .poll_ff = pollFf, .close = close };
+        fn device(self: *@This()) OutputDevice {
+            return .{ .ptr = self, .vtable = &vtable };
+        }
+    };
+    const CaptureAux = struct {
+        events: usize = 0,
+        fn emitAux(ptr: *anyopaque, evs: []const uinput.AuxEvent) OutputEmitError!void {
+            const self: *@This() = @ptrCast(@alignCast(ptr));
+            self.events += evs.len;
+        }
+        fn close(_: *anyopaque) void {}
+        const vtable = AuxOutputDevice.VTable{ .emit_aux = emitAux, .close = close };
+        fn device(self: *@This()) AuxOutputDevice {
+            return .{ .ptr = self, .vtable = &vtable };
+        }
+    };
+
+    var out = FlakyOutput{};
+    var aux = CaptureAux{};
+    var loop = try EventLoop.initManaged();
+    defer loop.deinit();
+    var m = try mapper_mod.Mapper.init(&mapping_parsed.value, loop.macro_timer_fd, allocator);
+    defer m.deinit();
+
+    var devs = [_]DeviceIO{};
+    const ctx = EventLoopContext{
+        .devices = &devs,
+        .interpreter = &interp,
+        .output = out.device(),
+        .aux_output = aux.device(),
+        .mapper = &m,
+    };
+
+    var if0_idle = [_]u8{0} ** 20;
+    if0_idle[1] = 0x14;
+    var if0_a = if0_idle;
+    std.mem.writeInt(u16, if0_a[2..4], 1 << 12, .little);
+    const d_idle = (try interp.processReport(0, &if0_idle)).?;
+    const d_a = (try interp.processReport(0, &if0_a)).?;
+    const ms = std.time.ns_per_ms;
+
+    // First emit fails: last_emitted_gamepad stays null so the next idle frame retries.
+    out.fail_next = true;
+    try testing.expectError(error.WriteFailed, loop.emitGamepadOutput(ctx, state.GamepadState{}, 1 * ms, "input"));
+    try testing.expectEqual(@as(usize, 0), out.count);
+    try testing.expect(loop.last_emitted_gamepad == null);
+
+    loop.dispatchInputDelta(ctx, d_idle, 0, &if0_idle, 1, 2 * ms);
+    try testing.expectEqual(@as(usize, 1), out.count);
+    try testing.expect(loop.last_emitted_gamepad != null);
+
+    // Pressing A is suppressed from gamepad output (remapped to KEY_SPACE), so
+    // primary gamepad state is unchanged and skipped — but aux_output still fires.
+    loop.dispatchInputDelta(ctx, d_a, 0, &if0_a, 1, 3 * ms);
+    try testing.expectEqual(@as(usize, 1), out.count);
+    try testing.expectEqual(@as(usize, 1), aux.events);
+
+    // Gyro-only and accel-only deltas both count as IMU.
+    try testing.expect(EventLoop.deltaHasImu(.{ .gyro_z = 0 }));
+    try testing.expect(EventLoop.deltaHasImu(.{ .accel_y = 0 }));
+    try testing.expect(!EventLoop.deltaHasImu(.{ .buttons = 1 }));
 }
