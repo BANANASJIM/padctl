@@ -84,6 +84,7 @@ const PromptResult = mappings_mod.PromptResult;
 const run = phase_mod.run;
 const uninstall = phase_mod.uninstall;
 const shouldCleanupSteamOsUserLocalInstall = phase_mod.shouldCleanupSteamOsUserLocalInstall;
+const removeManagedUserPathLink = phase_mod.removeManagedUserPathLink;
 const inputGroupHintNeeded = phase_mod.inputGroupHintNeeded;
 const hostHasInputGroup = plan_mod.hostHasInputGroup;
 
@@ -4825,6 +4826,25 @@ test "uninstall: user scope routes to user systemctl only" {
 test "uninstall: staged SteamOS scope does not clean user-local files" {
     try std.testing.expect(!shouldCleanupSteamOsUserLocalInstall(.package, true, .steamos));
     try std.testing.expect(shouldCleanupSteamOsUserLocalInstall(.system, true, .steamos));
+}
+
+test "uninstall: removes only the installer-managed user PATH symlink" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(home);
+    try tmp.dir.makePath(".local/bin");
+
+    const link_path = try std.fmt.allocPrint(allocator, "{s}/.local/bin/padctl", .{home});
+    defer allocator.free(link_path);
+    try std.posix.symlink("/var/usrlocal/bin/padctl", link_path);
+    try removeManagedUserPathLink(allocator, home, "", "/var/usrlocal");
+    try std.testing.expectError(error.FileNotFound, std.fs.accessAbsolute(link_path, .{}));
+
+    try std.posix.symlink("/custom/padctl", link_path);
+    try removeManagedUserPathLink(allocator, home, "", "/var/usrlocal");
+    try std.fs.accessAbsolute(link_path, .{});
 }
 
 // --- post-install daemon verification gate ---

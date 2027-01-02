@@ -436,7 +436,6 @@ pub fn cleanupSteamOsUserLocalInstall(allocator: std.mem.Allocator, home: []cons
     const legacy_files = [_][]const u8{
         "/.config/systemd/user/padctl.service",
         "/.config/systemd/user/padctl-resume.service",
-        "/.local/bin/padctl",
         "/.local/bin/padctl-capture",
         "/.local/bin/padctl-debug",
         "/.local/bin/padctl-reconnect",
@@ -453,6 +452,27 @@ pub fn cleanupSteamOsUserLocalInstall(allocator: std.mem.Allocator, home: []cons
     const legacy_share = try std.fmt.allocPrint(allocator, "{s}/.local/share/padctl", .{home});
     defer allocator.free(legacy_share);
     std.fs.deleteTreeAbsolute(legacy_share) catch {};
+}
+
+pub fn removeManagedUserPathLink(
+    allocator: std.mem.Allocator,
+    home: []const u8,
+    destdir: []const u8,
+    prefix: []const u8,
+) !void {
+    const link_path = try std.fmt.allocPrint(allocator, "{s}/.local/bin/padctl", .{home});
+    defer allocator.free(link_path);
+    const expected_target = try std.fmt.allocPrint(allocator, "{s}{s}/bin/padctl", .{ destdir, prefix });
+    defer allocator.free(expected_target);
+
+    var target_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const target = std.fs.readLinkAbsolute(link_path, &target_buf) catch return;
+    if (!std.mem.eql(u8, target, expected_target)) return;
+
+    std.fs.deleteFileAbsolute(link_path) catch return;
+    _ = std.posix.write(std.posix.STDOUT_FILENO, "  removed ") catch {};
+    _ = std.posix.write(std.posix.STDOUT_FILENO, link_path) catch {};
+    _ = std.posix.write(std.posix.STDOUT_FILENO, "\n") catch {};
 }
 
 pub fn shouldCleanupSteamOsUserLocalInstall(
@@ -509,6 +529,12 @@ pub fn uninstall(allocator: std.mem.Allocator, opts: InstallOptions) !void {
         "/usr/local"
     else
         opts.prefix;
+
+    if (scope != .package) {
+        if (user_home) |home| {
+            try removeManagedUserPathLink(allocator, home, destdir, prefix);
+        }
+    }
 
     const bash_completion_dir = try plan_mod.resolveBashCompletionDir(
         allocator,
