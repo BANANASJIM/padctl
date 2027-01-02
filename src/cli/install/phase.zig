@@ -449,9 +449,55 @@ pub fn cleanupSteamOsUserLocalInstall(allocator: std.mem.Allocator, home: []cons
         _ = std.posix.write(std.posix.STDOUT_FILENO, path) catch {};
         _ = std.posix.write(std.posix.STDOUT_FILENO, "\n") catch {};
     }
+
+    try removeLegacyUserPathBinary(allocator, home);
+
+    const legacy_share_components = [_][]const u8{
+        "/.local",
+        "/.local/share",
+        "/.local/share/padctl",
+    };
+    var safe_to_remove_share = true;
+    for (legacy_share_components) |suffix| {
+        const path = try std.fmt.allocPrint(allocator, "{s}{s}", .{ home, suffix });
+        defer allocator.free(path);
+        var link_buf: [std.fs.max_path_bytes]u8 = undefined;
+        if (std.fs.readLinkAbsolute(path, &link_buf)) |_| {
+            safe_to_remove_share = false;
+            break;
+        } else |err| {
+            switch (err) {
+                error.NotLink => continue,
+                else => {
+                    safe_to_remove_share = false;
+                    break;
+                },
+            }
+        }
+    }
     const legacy_share = try std.fmt.allocPrint(allocator, "{s}/.local/share/padctl", .{home});
     defer allocator.free(legacy_share);
-    std.fs.deleteTreeAbsolute(legacy_share) catch {};
+    if (safe_to_remove_share) std.fs.deleteTreeAbsolute(legacy_share) catch {};
+}
+
+pub fn removeLegacyUserPathBinary(allocator: std.mem.Allocator, home: []const u8) !void {
+    const path = try std.fmt.allocPrint(allocator, "{s}/.local/bin/padctl", .{home});
+    defer allocator.free(path);
+
+    var link_buf: [std.fs.max_path_bytes]u8 = undefined;
+    if (std.fs.readLinkAbsolute(path, &link_buf)) |_| {
+        return;
+    } else |err| switch (err) {
+        error.NotLink => {},
+        else => return,
+    }
+
+    const stat = std.fs.cwd().statFile(path) catch return;
+    if (stat.kind != .file) return;
+    std.fs.deleteFileAbsolute(path) catch return;
+    _ = std.posix.write(std.posix.STDOUT_FILENO, "  removed ") catch {};
+    _ = std.posix.write(std.posix.STDOUT_FILENO, path) catch {};
+    _ = std.posix.write(std.posix.STDOUT_FILENO, "\n") catch {};
 }
 
 pub fn removeManagedUserPathLink(
