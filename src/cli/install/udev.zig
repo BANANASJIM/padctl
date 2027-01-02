@@ -75,6 +75,58 @@ pub fn writeImuUdevRules(allocator: std.mem.Allocator, plan: *const InstallPlan)
     _ = std.posix.write(std.posix.STDOUT_FILENO, "\n") catch {};
 }
 
+pub const atomic_update_keep_content =
+    \\# padctl SteamOS atomic-update preservation whitelist
+    \\/etc/udev/rules.d/*padctl*.rules
+    \\/etc/modules-load.d/padctl.conf
+    \\/etc/systemd/user/padctl.service
+    \\/etc/systemd/user/padctl.service.d/**
+    \\/etc/padctl/**
+    \\
+;
+
+fn writeAtomicUpdateFile(allocator: std.mem.Allocator, conf_path: []const u8) !void {
+    const tmp_path = try std.fmt.allocPrint(allocator, "{s}.new", .{conf_path});
+    defer allocator.free(tmp_path);
+
+    var f = try std.fs.createFileAbsolute(tmp_path, .{ .truncate = true, .mode = 0o644 });
+    errdefer std.fs.deleteFileAbsolute(tmp_path) catch {};
+    {
+        errdefer f.close();
+        try f.writeAll(atomic_update_keep_content);
+        try f.chmod(0o644);
+        try f.sync();
+    }
+    f.close();
+    try std.posix.rename(tmp_path, conf_path);
+}
+
+pub fn writeSteamOsAtomicUpdateConfig(allocator: std.mem.Allocator, destdir: []const u8) void {
+    const dir_path = std.fmt.allocPrint(allocator, "{s}/etc/atomic-update.conf.d", .{destdir}) catch return;
+    defer allocator.free(dir_path);
+
+    ensureDirAll(allocator, dir_path) catch |err| {
+        var errbuf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&errbuf, "warning: atomic-update.conf.d dir not created: {}\n", .{err}) catch "warning: atomic-update.conf.d dir error\n";
+        _ = std.posix.write(std.posix.STDERR_FILENO, msg) catch {};
+        return;
+    };
+
+    const conf_path = std.fmt.allocPrint(allocator, "{s}/padctl.conf", .{dir_path}) catch return;
+    defer allocator.free(conf_path);
+
+    writeAtomicUpdateFile(allocator, conf_path) catch |err| {
+        var errbuf: [256]u8 = undefined;
+        const msg = std.fmt.bufPrint(&errbuf, "warning: atomic-update.conf.d not written: {}\n", .{err}) catch "warning: atomic-update.conf.d write error\n";
+        _ = std.posix.write(std.posix.STDERR_FILENO, msg) catch {};
+        return;
+    };
+
+    _ = std.posix.write(std.posix.STDOUT_FILENO, "  ") catch {};
+    _ = std.posix.write(std.posix.STDOUT_FILENO, conf_path) catch {};
+    _ = std.posix.write(std.posix.STDOUT_FILENO, "\n") catch {};
+}
+
 pub fn writeModulesLoad(allocator: std.mem.Allocator, destdir: []const u8, prefix: []const u8, immutable: bool) void {
     const dir_path = if (immutable)
         std.fmt.allocPrint(allocator, "{s}/etc/modules-load.d", .{destdir}) catch return

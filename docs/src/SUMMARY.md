@@ -3,7 +3,7 @@
 [Introduction](introduction.md)
 
 - [Getting Started](getting-started.md)
-- [Bazzite / Immutable Distros](immutable-install.md)
+- [Bazzite / SteamOS / Immutable Distros](immutable-install.md)
 - [Mapping Guide](mapping-guide.md)
 - [Diagnostic Logging](diagnostic-logging.md)
 - [Troubleshooting](troubleshooting.md)

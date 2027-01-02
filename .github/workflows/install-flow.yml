@@ -381,6 +381,47 @@ jobs:
               mkdir -p /var/usrlocal
               (cd /opt/padctl && padctl $args --prefix /var/usrlocal)
               test -x /var/usrlocal/bin/padctl
+              test ! -e /etc/atomic-update.conf.d
+              echo "PASS"
+            '
+
+      # SteamOS 3.6+ resets unwhitelisted /etc overlay changes during A/B updates.
+      # When /etc/atomic-update.conf.d and /usr/lib/rauc/atomic-update-keep.conf
+      # are present, install must auto-detect SteamOS as immutable, write the full
+      # keep-list under /etc/atomic-update.conf.d/padctl.conf, and uninstall must
+      # remove it cleanly without touching the directory.
+      - name: SteamOS atomic-update persistence test
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$PWD/_bz_stage:/opt/padctl:ro" \
+            fedora:41 \
+            /bin/bash -euo pipefail -c '
+              mkdir -p /usr/lib/rauc /etc/atomic-update.conf.d /var/usrlocal
+              touch /usr/lib/rauc/atomic-update-keep.conf
+              cp /opt/padctl/bin/padctl /usr/bin/padctl
+              if (cd /opt/padctl && padctl install --no-enable --no-start --no-user-service) 2>/tmp/err.log; then
+                echo "FAIL: non-immutable install succeeded on SteamOS marker"; exit 1
+              fi
+              grep -q "immutable OS detected" /tmp/err.log
+              (cd /opt/padctl && padctl install --immutable --prefix /var/usrlocal --no-enable --no-start --no-user-service)
+              conf=/etc/atomic-update.conf.d/padctl.conf
+              test -f "$conf"
+              for entry in \
+                "/etc/udev/rules.d/*padctl*.rules" \
+                "/etc/modules-load.d/padctl.conf" \
+                "/etc/systemd/user/padctl.service" \
+                "/etc/systemd/user/padctl.service.d/**" \
+                "/etc/padctl/**"
+              do
+                grep -Fxq "$entry" "$conf" || { echo "FAIL: missing $entry in $conf"; cat "$conf"; exit 1; }
+              done
+              (cd /opt/padctl && padctl uninstall --immutable --prefix /var/usrlocal)
+              test ! -e "$conf"
+              test ! -e /etc/systemd/user/padctl.service
+              test ! -e /etc/systemd/user/padctl.service.d/immutable.conf
+              test ! -e /etc/systemd/user/padctl.service.d
+              test -d /etc/atomic-update.conf.d
               echo "PASS"
             '
 

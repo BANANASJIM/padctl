@@ -26,7 +26,7 @@ pub const InstallOptions = struct {
     scope: ?LifecycleScope = null,
 };
 
-pub const ImmutableKind = enum { none, ostree, read_only_usr };
+pub const ImmutableKind = enum { none, ostree, steamos, read_only_usr };
 
 /// Detect whether we're running on an immutable OS.
 /// Takes root_prefix for testability — pass "" for real system, tmpDir path for tests.
@@ -39,6 +39,12 @@ pub fn detectImmutableOs(allocator: std.mem.Allocator, root_prefix: []const u8) 
         return .ostree;
     } else |_| {}
 
+    const steamos_keep_path = std.fmt.allocPrint(allocator, "{s}/usr/lib/rauc/atomic-update-keep.conf", .{root_prefix}) catch return .none;
+    defer allocator.free(steamos_keep_path);
+    if (std.fs.cwd().statFile(steamos_keep_path)) |_| {
+        return .steamos;
+    } else |_| {}
+
     const usr_path = std.fmt.allocPrint(allocator, "{s}/usr", .{root_prefix}) catch return .none;
     defer allocator.free(usr_path);
     if (std.fs.cwd().statFile(usr_path)) |stat| {
@@ -47,6 +53,17 @@ pub fn detectImmutableOs(allocator: std.mem.Allocator, root_prefix: []const u8) 
         return .none;
     }
     return .none;
+}
+
+/// True when the target root has SteamOS's atomic-update drop-in directory
+/// (`/etc/atomic-update.conf.d`), shipped by `steamos-customizations` on
+/// SteamOS 3.6+. Takes `root_prefix` for testability.
+pub fn hasAtomicUpdateConfDir(allocator: std.mem.Allocator, root_prefix: []const u8) bool {
+    const dir_path = std.fmt.allocPrint(allocator, "{s}/etc/atomic-update.conf.d", .{root_prefix}) catch return false;
+    defer allocator.free(dir_path);
+    var dir = std.fs.cwd().openDir(dir_path, .{}) catch return false;
+    dir.close();
+    return true;
 }
 
 pub fn shouldAbortForImmutable(kind: ImmutableKind, opts: InstallOptions) bool {
@@ -327,6 +344,9 @@ pub const EnvSnapshot = struct {
     install_phase: ?[]const u8 = null,
     destdir_env: ?[]const u8 = null,
     xdg_data_home: ?[]const u8 = null,
+    /// Optional root override for OS/SteamOS marker probes (tests inject a
+    /// tmpdir so live-mode tests never leak real host `/` state).
+    root_prefix: ?[]const u8 = null,
 
     pub fn fromProcess() EnvSnapshot {
         return .{
@@ -361,6 +381,7 @@ pub const InstallPlan = struct {
     effective_user_service: bool,
     immutable_kind: ImmutableKind,
     effective_immutable: bool,
+    write_steamos_atomic_update: bool,
     prefix: []const u8,
     systemctl_plan: SystemctlUserPlan,
     will_start_user_service: bool,
@@ -410,8 +431,17 @@ pub const InstallPlan = struct {
         // user-service routing follows scope. Explicit --user-service still wins.
         const effective_user_service = opts.user_service orelse (scope == .user);
 
-        const immutable_kind = detectImmutableOs(allocator, if (staging_mode) destdir else "");
+        const probe_root: ?[]const u8 = env.root_prefix orelse if (staging_mode)
+            (if (destdir.len > 0) destdir else null)
+        else
+            "";
+        const immutable_kind: ImmutableKind = if (probe_root) |root|
+            detectImmutableOs(allocator, root)
+        else
+            .none;
         const effective_immutable = opts.immutable or (immutable_kind != .none and !opts.no_immutable);
+        const write_steamos_atomic_update = effective_immutable and
+            (immutable_kind == .steamos or (if (probe_root) |root| hasAtomicUpdateConfDir(allocator, root) else false));
 
         const prefix = if (effective_immutable and std.mem.eql(u8, opts.prefix, "/usr"))
             "/usr/local"
@@ -483,6 +513,7 @@ pub const InstallPlan = struct {
             .effective_user_service = effective_user_service,
             .immutable_kind = immutable_kind,
             .effective_immutable = effective_immutable,
+            .write_steamos_atomic_update = write_steamos_atomic_update,
             .prefix = prefix,
             .systemctl_plan = systemctl_plan,
             .will_start_user_service = will_start_user_service,

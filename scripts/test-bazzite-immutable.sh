@@ -84,6 +84,7 @@ fi
 
 echo "=== D. install does not crash on the driver re-probe (USB sysfs unwritable) ==="
 if inst /work_new; then ok "install exit 0 - re-probe silently no-ops"; else bad "install crashed (exit non-zero): $(tail -1 /tmp/i.log)"; fi
+if [ ! -e /etc/atomic-update.conf.d ]; then ok "non-SteamOS ostree install does not create /etc/atomic-update.conf.d"; else bad "unexpected /etc/atomic-update.conf.d created on ostree"; fi
 
 echo "=== RESULT: $PASS passed, $FAIL failed ==="
 [ "$FAIL" = 0 ] || exit 1

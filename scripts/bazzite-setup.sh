@@ -1,5 +1,5 @@
 #!/bin/bash
-# bazzite-setup.sh — Full padctl setup for Bazzite (Fedora Atomic / ostree)
+# bazzite-setup.sh — Full padctl setup for Bazzite / SteamOS / Immutable Linux
 #
 # Installs dependencies, builds padctl, and configures the system.
 # Safe to run multiple times — idempotent for deps, always reinstalls padctl.
@@ -134,6 +134,20 @@ stop_existing_padctl_services() {
 }
 
 ensure_user_padctl_service() {
+    # Enable user linger so the user service starts on boot without a desktop
+    # login (for example in SteamOS or Bazzite Gaming Mode).
+    if command -v loginctl >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1; then
+        local user
+        user="$(id -un 2>/dev/null || true)"
+        if [[ -n "$user" ]]; then
+            if sudo loginctl enable-linger "$user" >/dev/null 2>&1; then
+                ok "User linger enabled for $user"
+            else
+                warn "Could not enable user linger for $user — run manually for auto-start without desktop login: sudo loginctl enable-linger $user"
+            fi
+        fi
+    fi
+
     if ! run_user_systemctl daemon-reload; then
         warn "Could not reload user systemd manager"
     fi
@@ -256,6 +270,43 @@ update_existing_repo() {
     fi
 }
 
+resolve_immutable_prefix() {
+    local prefix="$1"
+    local is_immutable="$2"
+    local fallback="${3:-/var/usrlocal}"
+
+    if [[ "$is_immutable" != "true" ]] || sudo test -w "$prefix" >/dev/null; then
+        printf '%s\n' "$prefix"
+        return 0
+    fi
+
+    # Some images ship /usr/local as a read-only directory instead of a symlink
+    # to /var/usrlocal. Never fall back to $HOME: udev runs
+    # {prefix}/bin/padctl-reconnect-launch as root, so the prefix must stay
+    # root-owned and non-user-writable.
+    if sudo mkdir -p "$fallback" >/dev/null 2>&1; then
+        # On fresh ostree images where /usr/local -> ../var/usrlocal was a
+        # dangling symlink until /var/usrlocal existed, keep $prefix.
+        if sudo test -w "$prefix" >/dev/null; then
+            printf '%s\n' "$prefix"
+            return 0
+        fi
+        if ! sudo test -L "$fallback" >/dev/null \
+            && sudo test -d "$fallback" >/dev/null \
+            && sudo test -w "$fallback" >/dev/null \
+            && [[ "$(sudo stat -c '%u' "$fallback" 2>/dev/null || true)" == "0" ]]; then
+            warn "$prefix is read-only on this image; installing to $fallback instead" >&2
+            warn "Add $fallback/bin to PATH to run padctl from a shell" >&2
+            printf '%s\n' "$fallback"
+            return 0
+        fi
+    fi
+
+    err "$prefix is read-only and $fallback is not a writable root-owned directory; cannot install safely"
+    err "Re-run after making $prefix or $fallback writable (do not install into \$HOME because udev runs the reconnect helper as root)"
+    return 1
+}
+
 if [[ "${PADCTL_BAZZITE_TEST_LIB_ONLY:-}" == "1" ]]; then
     return 0 2>/dev/null || exit 0
 fi
@@ -267,13 +318,16 @@ IS_IMMUTABLE=false
 if [[ -f /run/ostree-booted ]]; then
     IS_IMMUTABLE=true
     ok "Immutable OS detected (ostree)"
+elif [[ -f /usr/lib/rauc/atomic-update-keep.conf ]] || { [[ -f /etc/os-release ]] && grep -Eq "^ID=[\"']?steamos[\"']?$" /etc/os-release 2>/dev/null; }; then
+    IS_IMMUTABLE=true
+    ok "Immutable OS detected (SteamOS)"
 elif findmnt -n -o OPTIONS / 2>/dev/null | grep -q '\bro\b'; then
     # Root filesystem mounted read-only (non-ostree immutable)
     IS_IMMUTABLE=true
     ok "Immutable OS detected (read-only root)"
 else
     warn "This does not appear to be an immutable OS."
-    warn "This script is designed for Bazzite/Fedora Atomic."
+    warn "This script is designed for Bazzite, SteamOS, and other immutable Linux distros."
     read -rp "Continue anyway? [y/N] " yn
     [[ "$yn" =~ ^[Yy] ]] || exit 0
 fi
@@ -435,13 +489,7 @@ fi
 
 # --- 7. Install (always reinstall) ---
 info "Installing padctl..."
-if $IS_IMMUTABLE && ! sudo test -w "$PREFIX"; then
-    # Some images ship /usr/local as a read-only directory instead of a symlink to /var/usrlocal.
-    warn "$PREFIX is read-only on this image; installing to /var/usrlocal instead"
-    warn "Add /var/usrlocal/bin to PATH to run padctl from a shell"
-    PREFIX="/var/usrlocal"
-    sudo mkdir -p "$PREFIX"
-fi
+PREFIX="$(resolve_immutable_prefix "$PREFIX" "$IS_IMMUTABLE")"
 install_args=(install --prefix "$PREFIX")
 if $IS_IMMUTABLE; then
     install_args+=(--immutable)

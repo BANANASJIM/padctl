@@ -341,8 +341,189 @@ test_managed_silent_noop_pull_is_detected() {
     fi
 }
 
+test_resolve_immutable_prefix() {
+    local fakebin="$tmpdir/fakebin-prefix"
+    local old_path="$PATH"
+    mkdir -p "$fakebin"
+    cat >"$fakebin/sudo" <<'FAKE_SUDO'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "test" ]]; then
+    case "${2:-}" in
+        -w) [[ -d "${3:-}" && -f "${3:-}/.writable" ]] ;;
+        -L) [[ -L "${3:-}" ]] ;;
+        -d) [[ -d "${3:-}" ]] ;;
+        *) exit 1 ;;
+    esac
+    exit $?
+fi
+if [[ "${1:-}" == "stat" && "${2:-}" == "-c" && "${3:-}" == "%u" ]]; then
+    if [[ -f "${4:-}/.nonroot" ]]; then
+        echo "1000"
+    else
+        echo "0"
+    fi
+    exit 0
+fi
+if [[ "${1:-}" == "mkdir" && "${2:-}" == "-p" ]]; then
+    if [[ -f "$(dirname "${3:-}")/.block-mkdir" ]]; then
+        exit 1
+    fi
+    mkdir -p "${3:-}"
+    if [[ -f "$(dirname "${3:-}")/.auto-writable" ]]; then
+        touch "${3:-}/.writable"
+    fi
+    exit 0
+fi
+"$@"
+FAKE_SUDO
+    chmod +x "$fakebin/sudo"
+    export PATH="$fakebin:$PATH"
+
+    # Non-immutable (or non-"true" sentinel): returns $prefix without executing $2 as a command.
+    local resolved
+    resolved="$(resolve_immutable_prefix "/usr/local" false "$tmpdir/unused-fallback")"
+    [[ "$resolved" == "/usr/local" ]] || { export PATH="$old_path"; echo "FAIL: false returned $resolved" >&2; exit 1; }
+    resolved="$(resolve_immutable_prefix "/usr/local" "yes" "$tmpdir/unused-fallback")"
+    [[ "$resolved" == "/usr/local" ]] || { export PATH="$old_path"; echo "FAIL: non-true returned $resolved" >&2; exit 1; }
+
+    local writable_usr="$tmpdir/prefix-rw"
+    mkdir -p "$writable_usr"
+    touch "$writable_usr/.writable"
+    resolved="$(resolve_immutable_prefix "$writable_usr" true "$tmpdir/unused-fallback")"
+    if [[ "$resolved" != "$writable_usr" ]]; then
+        export PATH="$old_path"
+        echo "FAIL: expected writable prefix $writable_usr, got $resolved" >&2
+        exit 1
+    fi
+
+    local ro_usr="$tmpdir/prefix-ro"
+    local writable_var="$tmpdir/var-usrlocal-rw"
+    mkdir -p "$ro_usr" "$writable_var"
+    touch "$writable_var/.writable"
+    resolved="$(resolve_immutable_prefix "$ro_usr" true "$writable_var" 2>/dev/null)"
+    if [[ "$resolved" != "$writable_var" ]]; then
+        export PATH="$old_path"
+        echo "FAIL: expected fallback $writable_var, got $resolved" >&2
+        exit 1
+    fi
+
+    # Fresh ostree dangling symlink (/usr/local -> /var/usrlocal before target exists):
+    # creating fallback makes $prefix writable, so keep $prefix.
+    local ostree_root="$tmpdir/ostree-symlink"
+    mkdir -p "$ostree_root"
+    touch "$ostree_root/.auto-writable"
+    ln -s "$ostree_root/var-usrlocal" "$ostree_root/usr-local"
+    resolved="$(resolve_immutable_prefix "$ostree_root/usr-local" true "$ostree_root/var-usrlocal" 2>/dev/null)"
+    if [[ "$resolved" != "$ostree_root/usr-local" ]]; then
+        export PATH="$old_path"
+        echo "FAIL: dangling ostree symlink should stay on $ostree_root/usr-local, got $resolved" >&2
+        exit 1
+    fi
+
+    # Both /usr/local and /var/usrlocal unwritable: must fail instead of falling back to $HOME/.local.
+    local ro_var="$tmpdir/var-usrlocal-ro"
+    mkdir -p "$ro_var"
+    local rc=0
+    local out=""
+    out="$(resolve_immutable_prefix "$ro_usr" true "$ro_var" 2>&1)" || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+        export PATH="$old_path"
+        echo "FAIL: resolve_immutable_prefix succeeded when both prefixes were unwritable (output: $out)" >&2
+        exit 1
+    fi
+    if [[ "$out" == *"$HOME/.local"* ]]; then
+        export PATH="$old_path"
+        echo "FAIL: resolve_immutable_prefix fell back to \$HOME/.local" >&2
+        exit 1
+    fi
+
+    # Blocked mkdir must fail cleanly.
+    local blocked_parent="$tmpdir/blocked-parent"
+    mkdir -p "$blocked_parent"
+    touch "$blocked_parent/.block-mkdir"
+    rc=0
+    resolve_immutable_prefix "$ro_usr" true "$blocked_parent/usrlocal" >/dev/null 2>&1 || rc=$?
+    if [[ "$rc" -eq 0 ]]; then
+        export PATH="$old_path"
+        echo "FAIL: resolve_immutable_prefix succeeded when mkdir failed" >&2
+        exit 1
+    fi
+
+    # Non-root-owned fallback must be rejected.
+    local nonroot_var="$tmpdir/var-usrlocal-nonroot"
+    mkdir -p "$nonroot_var"
+    touch "$nonroot_var/.writable" "$nonroot_var/.nonroot"
+    rc=0
+    resolve_immutable_prefix "$ro_usr" true "$nonroot_var" >/dev/null 2>&1 || rc=$?
+    export PATH="$old_path"
+    if [[ "$rc" -eq 0 ]]; then
+        echo "FAIL: resolve_immutable_prefix accepted non-root-owned fallback" >&2
+        exit 1
+    fi
+}
+
+test_ensure_user_padctl_service_warns_on_linger_failure() {
+    local fakebin="$tmpdir/fakebin-linger"
+    local old_path="$PATH"
+    local log_file="$tmpdir/loginctl.log"
+    mkdir -p "$fakebin"
+    cat >"$fakebin/sudo" <<'FAKE_SUDO'
+#!/usr/bin/env bash
+"$@"
+FAKE_SUDO
+    cat >"$fakebin/systemctl" <<'FAKE_SYSTEMCTL'
+#!/usr/bin/env bash
+exit 0
+FAKE_SYSTEMCTL
+    cat >"$fakebin/id" <<'FAKE_ID'
+#!/usr/bin/env bash
+case "${1:-}" in
+    -un) echo "deck" ;;
+    -u)  echo "1000" ;;
+    *)   exit 1 ;;
+esac
+FAKE_ID
+    cat >"$fakebin/loginctl" <<'FAKE_LOGINCTL'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${FAKE_LOGINCTL_LOG}"
+if [[ -f "${FAKE_LINGER_FAIL_MARKER:-}" ]]; then
+    exit 1
+fi
+exit 0
+FAKE_LOGINCTL
+    chmod +x "$fakebin/sudo" "$fakebin/systemctl" "$fakebin/id" "$fakebin/loginctl"
+    export PATH="$fakebin:$PATH"
+
+    local expected_user="deck"
+
+    local fail_marker="$tmpdir/linger-fail"
+    touch "$fail_marker"
+    : >"$log_file"
+    local out_fail
+    out_fail="$(FAKE_LOGINCTL_LOG="$log_file" FAKE_LINGER_FAIL_MARKER="$fail_marker" ensure_user_padctl_service 2>&1)"
+    if [[ "$out_fail" != *"Could not enable user linger"* || "$out_fail" != *"sudo loginctl enable-linger"* ]]; then
+        export PATH="$old_path"
+        echo "FAIL: expected warning with manual linger command, got: $out_fail" >&2
+        exit 1
+    fi
+    assert_file_equals "$log_file" "enable-linger $expected_user"
+
+    rm -f "$fail_marker"
+    : >"$log_file"
+    local out_ok
+    out_ok="$(FAKE_LOGINCTL_LOG="$log_file" FAKE_LINGER_FAIL_MARKER="$fail_marker" ensure_user_padctl_service 2>&1)"
+    export PATH="$old_path"
+    if [[ "$out_ok" != *"User linger enabled"* ]]; then
+        echo "FAIL: expected linger success message, got: $out_ok" >&2
+        exit 1
+    fi
+    assert_file_equals "$log_file" "enable-linger $expected_user"
+}
+
 bash -n "$SCRIPT_DIR/bazzite-setup.sh"
 test_managed_silent_noop_pull_is_detected
+test_resolve_immutable_prefix
+test_ensure_user_padctl_service_warns_on_linger_failure
 if command -v git >/dev/null 2>&1; then
     test_managed_dirty_repo_recovers_from_pull_failure
     test_user_repo_is_not_reset_after_pull_failure
