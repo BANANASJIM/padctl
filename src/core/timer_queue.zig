@@ -50,17 +50,17 @@ pub const TimerQueue = struct {
     }
 
     pub fn cancel(self: *TimerQueue, token: u32, now_ns: i128) void {
-        var tmp = std.PriorityQueue(Deadline, void, deadlineOrder).init(
-            self.heap.allocator,
-            {},
-        );
-        defer tmp.deinit();
-        while (self.heap.removeOrNull()) |d| {
-            if (d.token == token) continue;
-            tmp.add(d) catch {};
-        }
-        while (tmp.removeOrNull()) |d| {
-            self.heap.add(d) catch {};
+        // Remove matching tokens in place without allocating so OOM can never
+        // drop surviving deadlines. Restarting the scan after removeIndex
+        // handles sift-up moving another matching token to an earlier index.
+        outer: while (true) {
+            for (self.heap.items[0..self.heap.count()], 0..) |d, i| {
+                if (d.token == token) {
+                    _ = self.heap.removeIndex(i);
+                    continue :outer;
+                }
+            }
+            break;
         }
         self.rearmFd(now_ns);
     }
@@ -194,4 +194,27 @@ test "TimerQueue: arm + drain with real timerfd fires within deadline" {
     const expired = q.drainExpired(drain_now, &buf);
     try testing.expectEqual(@as(usize, 1), expired.len);
     try testing.expectEqual(@as(u32, 42), expired[0].token);
+}
+
+test "TimerQueue: cancel performs no allocations and preserves surviving deadlines under OOM" {
+    var failing = testing.FailingAllocator.init(testing.allocator, .{});
+    var q = TimerQueue.init(failing.allocator(), -1);
+    defer q.deinit();
+
+    // Arm three deadlines (including duplicate token 20) while allocations succeed.
+    try q.arm(1000, 10, 0);
+    try q.arm(2000, 20, 0);
+    try q.arm(3000, 30, 0);
+    try q.arm(500, 20, 0);
+
+    // Fail every subsequent allocation and cancel token 20 in place.
+    failing.fail_index = failing.alloc_index;
+    q.cancel(20, 0);
+
+    try testing.expectEqual(@as(usize, 2), q.heap.count());
+    var buf: [4]Deadline = undefined;
+    const expired = q.drainExpired(9999, &buf);
+    try testing.expectEqual(@as(usize, 2), expired.len);
+    try testing.expectEqual(@as(u32, 10), expired[0].token);
+    try testing.expectEqual(@as(u32, 30), expired[1].token);
 }
