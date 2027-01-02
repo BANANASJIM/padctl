@@ -185,6 +185,14 @@ const GyroJoystickAxes = struct {
     ry: ?i16 = null,
 };
 
+// Raw pre-blend gyro joystick output from the latest IMU sample, reused on
+// interleaved non-IMU reports so physical stick changes still blend cleanly
+// without advancing GyroProcessor on stale samples.
+const GyroJoystickOutput = struct {
+    x: ?i16 = null,
+    y: ?i16 = null,
+};
+
 // Maps live timer tokens armed by the gesture engine back to (slot, leg) so
 // onMacroTimerExpired can route expiry. Bounded by concurrent gesture timers.
 const GestureTokenTable = struct {
@@ -224,6 +232,7 @@ pub const Mapper = struct {
     state: GamepadState,
     prev: GamepadState,
     gyro_proc: gyro.GyroProcessor,
+    last_gyro_joy: GyroJoystickOutput,
     last_gyro_joystick_axes: GyroJoystickAxes,
     stick_left: stick.StickProcessor,
     stick_right: stick.StickProcessor,
@@ -298,6 +307,7 @@ pub const Mapper = struct {
             .state = .{},
             .prev = .{},
             .gyro_proc = .{},
+            .last_gyro_joy = .{},
             .last_gyro_joystick_axes = .{},
             .stick_left = .{},
             .stick_right = .{},
@@ -350,6 +360,7 @@ pub const Mapper = struct {
         self.state = seeded;
         self.prev = seeded;
         self.seeded_buttons = seeded.buttons;
+        self.last_gyro_joy = .{};
         self.last_gyro_joystick_axes = .{};
     }
 
@@ -360,6 +371,7 @@ pub const Mapper = struct {
         self.state = .{};
         self.prev = .{};
         self.gyro_proc.reset();
+        self.last_gyro_joy = .{};
         self.last_gyro_joystick_axes = .{};
         self.stick_left.reset();
         self.stick_right.reset();
@@ -532,37 +544,58 @@ pub const Mapper = struct {
                 break :blk if (self.config.gyro) |g| g.activate else null;
             };
             if (checkGyroActivate(activate_spec, self.state.buttons)) {
-                const gout = self.gyro_proc.processMotion(
-                    &gcfg,
-                    self.state.gyro_x,
-                    self.state.gyro_y,
-                    self.state.gyro_z,
-                    self.state.accel_x,
-                    self.state.accel_y,
-                    self.state.accel_z,
-                );
-                if (std.mem.eql(u8, gcfg.mode, "mouse")) {
-                    if (gout.rel_x != 0) aux.append(.{ .rel = .{ .code = REL_X, .value = gout.rel_x } }) catch {};
-                    if (gout.rel_y != 0) aux.append(.{ .rel = .{ .code = REL_Y, .value = gout.rel_y } }) catch {};
-                } else if (std.mem.eql(u8, gcfg.mode, "joystick")) {
-                    gyro_blend_stick = gcfg.blend_stick;
-                    if (gout.joy_x) |jx| {
-                        gyro_joy_x = jx;
-                        switch (gcfg.target) {
-                            .right_stick => suppress_right_stick_gyro = true,
-                            .left_stick => suppress_left_stick_gyro = true,
+                const is_mouse = std.mem.eql(u8, gcfg.mode, "mouse");
+                const is_joystick = std.mem.eql(u8, gcfg.mode, "joystick");
+                if (!is_mouse and !is_joystick) {
+                    self.last_gyro_joy = .{};
+                } else {
+                    const has_motion = if (is_joystick and gcfg.response == .tilt)
+                        deltaHasAccel(delta)
+                    else
+                        deltaHasGyro(delta);
+
+                    if (has_motion) {
+                        const gout = self.gyro_proc.processMotion(
+                            &gcfg,
+                            self.state.gyro_x,
+                            self.state.gyro_y,
+                            self.state.gyro_z,
+                            self.state.accel_x,
+                            self.state.accel_y,
+                            self.state.accel_z,
+                        );
+                        if (is_mouse) {
+                            self.last_gyro_joy = .{};
+                            if (gout.rel_x != 0) aux.append(.{ .rel = .{ .code = REL_X, .value = gout.rel_x } }) catch {};
+                            if (gout.rel_y != 0) aux.append(.{ .rel = .{ .code = REL_Y, .value = gout.rel_y } }) catch {};
+                        } else {
+                            self.last_gyro_joy = .{ .x = gout.joy_x, .y = gout.joy_y };
                         }
+                    } else if (is_mouse) {
+                        self.last_gyro_joy = .{};
                     }
-                    if (gout.joy_y) |jy| {
-                        gyro_joy_y = jy;
-                        switch (gcfg.target) {
-                            .right_stick => suppress_right_stick_gyro = true,
-                            .left_stick => suppress_left_stick_gyro = true,
+
+                    if (is_joystick) {
+                        gyro_blend_stick = gcfg.blend_stick;
+                        if (self.last_gyro_joy.x) |jx| {
+                            gyro_joy_x = jx;
+                            switch (gcfg.target) {
+                                .right_stick => suppress_right_stick_gyro = true,
+                                .left_stick => suppress_left_stick_gyro = true,
+                            }
+                        }
+                        if (self.last_gyro_joy.y) |jy| {
+                            gyro_joy_y = jy;
+                            switch (gcfg.target) {
+                                .right_stick => suppress_right_stick_gyro = true,
+                                .left_stick => suppress_left_stick_gyro = true,
+                            }
                         }
                     }
                 }
             } else {
                 self.gyro_proc.reset();
+                self.last_gyro_joy = .{};
             }
 
             const left_out = self.stick_left.process(&left_cfg, self.state.ax, self.state.ay, dt_ms);
@@ -853,6 +886,8 @@ pub const Mapper = struct {
             // Plain hold activation has no active_changed apply() chokepoint, so
             // perform the gesture/layer-hold cleanup here without touching the
             // macro queue; layer-timer expiry is not the macro timerfd.
+            self.gyro_proc.reset();
+            self.last_gyro_joy = .{};
             self.last_gyro_joystick_axes = .{};
             self.prev.dpad_x = 0;
             self.prev.dpad_y = 0;
@@ -870,6 +905,7 @@ pub const Mapper = struct {
     fn handleLayerActiveChanged(self: *Mapper, aux: *AuxEventList, now_ns: i128) void {
         self.layer_gen +%= 1;
         self.gyro_proc.reset();
+        self.last_gyro_joy = .{};
         self.last_gyro_joystick_axes = .{};
         self.stick_left.reset();
         self.stick_right.reset();
@@ -1527,6 +1563,14 @@ fn buttonBit(name: []const u8) u64 {
 fn resolveLayerHold(raw: []const u8) !RemapTargetResolved {
     if (std.mem.startsWith(u8, raw, "macro:")) return error.LayerHoldCannotBeMacro;
     return resolveTarget(raw);
+}
+
+fn deltaHasGyro(delta: GamepadStateDelta) bool {
+    return delta.gyro_x != null or delta.gyro_y != null or delta.gyro_z != null;
+}
+
+fn deltaHasAccel(delta: GamepadStateDelta) bool {
+    return delta.accel_x != null or delta.accel_y != null or delta.accel_z != null;
 }
 
 fn checkGyroActivate(activate: ?[]const u8, buttons: u64) bool {

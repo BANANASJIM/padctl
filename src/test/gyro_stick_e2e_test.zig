@@ -642,3 +642,346 @@ test "e2e: FF stop (value=0) — EventLoop routes zero FfEvent → all-zero byte
         mock_dev.write_log.items,
     );
 }
+
+// --- Multi-report non-IMU gyro regressions ---
+
+test "e2e: gyro mouse — interleaved non-IMU button reports do not double-count REL" {
+    const allocator = testing.allocator;
+    const toml =
+        \\[[layer]]
+        \\name = "aim"
+        \\trigger = "LM"
+        \\activation = "hold"
+        \\
+        \\[layer.gyro]
+        \\mode = "mouse"
+        \\sensitivity = 60.0
+        \\deadzone = 40
+        \\smoothing = 0.4
+        \\invert_y = true
+    ;
+
+    var ctx_imu_only = try makeMapper(toml, allocator);
+    defer ctx_imu_only.deinit();
+    var m_imu = &ctx_imu_only.mapper;
+
+    var ctx_interleaved = try makeMapper(toml, allocator);
+    defer ctx_interleaved.deinit();
+    var m_int = &ctx_interleaved.mapper;
+
+    const lm = btnMask(.LM);
+    const a_btn = btnMask(.A);
+
+    // Activate hold layer on both mappers.
+    _ = try m_imu.apply(.{ .buttons = lm }, 4, 0);
+    _ = m_imu.onLayerTimerExpired();
+    _ = try m_int.apply(.{ .buttons = lm }, 4, 0);
+    _ = m_int.onLayerTimerExpired();
+
+    var sum_imu_x: i32 = 0;
+    var sum_imu_y: i32 = 0;
+    var sum_int_x: i32 = 0;
+    var sum_int_y: i32 = 0;
+
+    for (0..10) |i| {
+        const ts: i128 = @as(i128, @intCast(i + 1)) * 8_000_000;
+        const imu_delta = state_mod.GamepadStateDelta{
+            .buttons = lm,
+            .buttons_mask = lm,
+            .gyro_x = 1000,
+            .gyro_y = 2000,
+            .gyro_z = 0,
+        };
+
+        const ev_imu = try m_imu.apply(imu_delta, 4, ts);
+        for (ev_imu.aux.slice()) |e| switch (e) {
+            .rel => |r| {
+                if (r.code == REL_X) sum_imu_x += r.value;
+                if (r.code == REL_Y) sum_imu_y += r.value;
+            },
+            else => {},
+        };
+
+        const ev_int = try m_int.apply(imu_delta, 4, ts);
+        for (ev_int.aux.slice()) |e| switch (e) {
+            .rel => |r| {
+                if (r.code == REL_X) sum_int_x += r.value;
+                if (r.code == REL_Y) sum_int_y += r.value;
+            },
+            else => {},
+        };
+
+        // Interleaved button-only standard report (no gyro/accel fields).
+        const ev_btn = try m_int.apply(.{
+            .buttons = if (i % 2 == 0) a_btn else 0,
+            .buttons_mask = a_btn,
+        }, 4, ts + 2_000_000);
+        for (ev_btn.aux.slice()) |e| switch (e) {
+            .rel => return error.UnexpectedRelOnNonImuReport,
+            else => {},
+        };
+    }
+
+    try testing.expect(sum_imu_x != 0);
+    try testing.expect(sum_imu_y != 0);
+    try testing.expectEqual(sum_imu_x, sum_int_x);
+    try testing.expectEqual(sum_imu_y, sum_int_y);
+    try testing.expectEqual(m_imu.gyro_proc.ema_x, m_int.gyro_proc.ema_x);
+    try testing.expectEqual(m_imu.gyro_proc.ema_y, m_int.gyro_proc.ema_y);
+    try testing.expectEqual(m_imu.gyro_proc.accum_x, m_int.gyro_proc.accum_x);
+    try testing.expectEqual(m_imu.gyro_proc.accum_y, m_int.gyro_proc.accum_y);
+}
+
+test "e2e: gyro mouse — accel-only non-IMU report does not re-process stale gyro" {
+    const allocator = testing.allocator;
+    var ctx = try makeMapper(
+        \\[gyro]
+        \\mode = "mouse"
+        \\sensitivity = 60.0
+        \\deadzone = 40
+        \\smoothing = 0.4
+    , allocator);
+    defer ctx.deinit();
+    var m = &ctx.mapper;
+
+    _ = try m.apply(.{ .gyro_y = 10000 }, 4, 0);
+    const ema_after_gyro = m.gyro_proc.ema_x;
+    try testing.expect(ema_after_gyro != 0);
+
+    const ev_accel = try m.apply(.{ .accel_x = 100, .accel_z = 8192 }, 4, 4_000_000);
+    for (ev_accel.aux.slice()) |e| switch (e) {
+        .rel => return error.UnexpectedRelOnAccelOnlyReport,
+        else => {},
+    };
+    try testing.expectEqual(ema_after_gyro, m.gyro_proc.ema_x);
+}
+
+test "e2e: gyro mouse — button-only activate skips stale gyro and release still resets" {
+    const allocator = testing.allocator;
+    var ctx = try makeMapper(
+        \\[gyro]
+        \\mode = "mouse"
+        \\activate = "hold_RB"
+        \\sensitivity = 60.0
+        \\deadzone = 40
+        \\smoothing = 0.4
+    , allocator);
+    defer ctx.deinit();
+    var m = &ctx.mapper;
+
+    const rb = btnMask(.RB);
+
+    // Inactive IMU frame seeds state.gyro_y while RB is not held.
+    _ = try m.apply(.{ .buttons = 0, .gyro_y = 10000 }, 4, 0);
+    try testing.expectEqual(@as(f32, 0), m.gyro_proc.ema_x);
+
+    // Button-only RB press must not jump using stale pre-activation gyro_y.
+    const ev_press = try m.apply(.{ .buttons = rb }, 4, 4_000_000);
+    for (ev_press.aux.slice()) |e| switch (e) {
+        .rel => return error.UnexpectedRelOnStaleActivate,
+        else => {},
+    };
+    try testing.expectEqual(@as(f32, 0), m.gyro_proc.ema_x);
+
+    // Fresh IMU frame while RB is held produces motion and populates EMA.
+    const ev_imu = try m.apply(.{ .buttons = rb, .gyro_y = 10000 }, 4, 8_000_000);
+    var saw_rel = false;
+    for (ev_imu.aux.slice()) |e| switch (e) {
+        .rel => saw_rel = true,
+        else => {},
+    };
+    try testing.expect(saw_rel);
+    try testing.expect(m.gyro_proc.ema_x != 0);
+
+    // Button-only RB release must still reset gyro_proc.
+    _ = try m.apply(.{ .buttons = 0 }, 4, 12_000_000);
+    try testing.expectEqual(@as(f32, 0), m.gyro_proc.ema_x);
+    try testing.expectEqual(@as(f32, 0), m.gyro_proc.ema_y);
+    try testing.expectEqual(@as(f32, 0), m.gyro_proc.accum_x);
+    try testing.expectEqual(@as(f32, 0), m.gyro_proc.accum_y);
+}
+
+test "e2e: gyro joystick — interleaved non-IMU reports hold output without stepping EMA" {
+    const allocator = testing.allocator;
+    const toml =
+        \\[gyro]
+        \\mode = "joystick"
+        \\target = "right_stick"
+        \\sensitivity = 1.0
+        \\deadzone = 0
+        \\smoothing = 0.5
+    ;
+
+    var ctx_imu = try makeMapper(toml, allocator);
+    defer ctx_imu.deinit();
+    var m_imu = &ctx_imu.mapper;
+
+    var ctx_int = try makeMapper(toml, allocator);
+    defer ctx_int.deinit();
+    var m_int = &ctx_int.mapper;
+
+    const ev1_imu = try m_imu.apply(.{ .gyro_y = 10000, .gyro_x = 4000, .rx = -5000, .ry = 5000 }, 4, 0);
+    const ev1_int = try m_int.apply(.{ .gyro_y = 10000, .gyro_x = 4000, .rx = -5000, .ry = 5000 }, 4, 0);
+    try testing.expectEqual(ev1_imu.gamepad.rx, ev1_int.gamepad.rx);
+    try testing.expectEqual(ev1_imu.gamepad.ry, ev1_int.gamepad.ry);
+    try testing.expect(ev1_int.gamepad.rx != -5000);
+
+    // Interleaved button-only and stick-only reports must not step EMA or flicker to physical stick.
+    const ev_btn = try m_int.apply(.{ .buttons = btnMask(.A) }, 4, 2_000_000);
+    try testing.expectEqual(ev1_int.gamepad.rx, ev_btn.gamepad.rx);
+    try testing.expectEqual(ev1_int.gamepad.ry, ev_btn.gamepad.ry);
+    try testing.expectEqual(m_imu.gyro_proc.ema_x, m_int.gyro_proc.ema_x);
+
+    const ev_stick = try m_int.apply(.{ .rx = 12345, .ry = -12345 }, 4, 4_000_000);
+    try testing.expectEqual(ev1_int.gamepad.rx, ev_stick.gamepad.rx);
+    try testing.expectEqual(ev1_int.gamepad.ry, ev_stick.gamepad.ry);
+    try testing.expectEqual(m_imu.gyro_proc.ema_x, m_int.gyro_proc.ema_x);
+}
+
+test "e2e: gyro joystick blend_stick — non-IMU stick report blends fresh stick with held gyro" {
+    const allocator = testing.allocator;
+    var ctx = try makeMapper(
+        \\[gyro]
+        \\mode = "joystick"
+        \\target = "right_stick"
+        \\blend_stick = true
+        \\sensitivity = 1.0
+        \\deadzone = 0
+        \\smoothing = 0.5
+    , allocator);
+    defer ctx.deinit();
+    var m = &ctx.mapper;
+
+    const ev1 = try m.apply(.{ .gyro_y = 6000, .rx = 1000 }, 4, 0);
+    const raw_gyro_x = ev1.gamepad.rx - 1000;
+    try testing.expect(raw_gyro_x != 0);
+    const ema_after_1 = m.gyro_proc.ema_x;
+
+    // Non-IMU report updates physical rx: output must blend new rx with held raw gyro, without stepping EMA.
+    const ev2 = try m.apply(.{ .rx = 20000 }, 4, 4_000_000);
+    try testing.expectEqual(ema_after_1, m.gyro_proc.ema_x);
+    try testing.expectEqual(@as(i16, @intCast(std.math.clamp(@as(i32, 20000) + @as(i32, raw_gyro_x), -32767, 32767))), ev2.gamepad.rx);
+}
+
+test "e2e: gyro joystick — button-only deactivation and layer change clear held output" {
+    const allocator = testing.allocator;
+    var ctx = try makeMapper(
+        \\[gyro]
+        \\mode = "joystick"
+        \\target = "right_stick"
+        \\activate = "hold_RB"
+        \\sensitivity = 1.0
+        \\deadzone = 0
+        \\smoothing = 0.0
+    , allocator);
+    defer ctx.deinit();
+    var m = &ctx.mapper;
+
+    const rb = btnMask(.RB);
+
+    const ev_on = try m.apply(.{ .buttons = rb, .gyro_y = 10000, .rx = 1234 }, 4, 0);
+    try testing.expect(ev_on.gamepad.rx != 1234);
+
+    // Button-only RB release restores physical stick immediately and clears cached output.
+    const ev_off = try m.apply(.{ .buttons = 0 }, 4, 4_000_000);
+    try testing.expectEqual(@as(i16, 1234), ev_off.gamepad.rx);
+
+    // Button-only RB re-press before any new IMU report must not replay old gyro output.
+    const ev_repress = try m.apply(.{ .buttons = rb }, 4, 8_000_000);
+    try testing.expectEqual(@as(i16, 1234), ev_repress.gamepad.rx);
+
+    // Hold-layer timer activation clears cached base-layer gyro joystick output and
+    // resets gyro EMA so a following button-only report on the new layer does not
+    // replay the prior layer's output.
+    var ctx_layer = try makeMapper(
+        \\[gyro]
+        \\mode = "joystick"
+        \\target = "right_stick"
+        \\sensitivity = 1.0
+        \\deadzone = 0
+        \\smoothing = 0.5
+        \\
+        \\[[layer]]
+        \\name = "alt"
+        \\trigger = "LT"
+        \\activation = "hold"
+        \\
+        \\[layer.gyro]
+        \\mode = "joystick"
+        \\target = "right_stick"
+        \\sensitivity = 1.0
+        \\deadzone = 0
+        \\smoothing = 0.5
+    , allocator);
+    defer ctx_layer.deinit();
+    var ml = &ctx_layer.mapper;
+
+    const ev_base = try ml.apply(.{ .gyro_y = 10000, .rx = 2222 }, 4, 0);
+    try testing.expect(ev_base.gamepad.rx != 2222);
+    try testing.expect(ml.gyro_proc.ema_x != 0);
+
+    _ = try ml.apply(.{ .buttons = btnMask(.LT) }, 4, 4_000_000);
+    _ = ml.onLayerTimerExpired();
+    try testing.expectEqual(@as(f32, 0), ml.gyro_proc.ema_x);
+    const ev_alt_btn = try ml.apply(.{ .buttons = btnMask(.LT) | btnMask(.A) }, 4, 8_000_000);
+    try testing.expectEqual(@as(i16, 2222), ev_alt_btn.gamepad.rx);
+}
+
+test "e2e: gyro joystick tilt — interleaved button-only and gyro-only reports hold tilt without stepping EMA" {
+    const allocator = testing.allocator;
+    var ctx = try makeMapper(
+        \\[gyro]
+        \\mode = "joystick"
+        \\response = "tilt"
+        \\target = "left_stick"
+        \\axis_x = "roll"
+        \\axis_y = "none"
+        \\degrees_full = 35.0
+        \\sensitivity_x = 1.0
+        \\smoothing = 0.5
+    , allocator);
+    defer ctx.deinit();
+    var m = &ctx.mapper;
+
+    const ev1 = try m.apply(.{ .accel_x = -5735, .accel_y = 0, .accel_z = 8192, .ax = 111, .ay = -222 }, 4, 0);
+    try testing.expect(ev1.gamepad.ax > 0);
+    try testing.expectEqual(@as(i16, -222), ev1.gamepad.ay);
+    const ema_after_1 = m.gyro_proc.ema_x;
+
+    // Button-only report holds tilt ax, preserves physical ay, does not step EMA.
+    const ev_btn = try m.apply(.{ .buttons = btnMask(.A) }, 4, 4_000_000);
+    try testing.expectEqual(ev1.gamepad.ax, ev_btn.gamepad.ax);
+    try testing.expectEqual(@as(i16, -222), ev_btn.gamepad.ay);
+    try testing.expectEqual(ema_after_1, m.gyro_proc.ema_x);
+
+    // Gyro-only report (no accel) also does not step tilt EMA.
+    const ev_gyro = try m.apply(.{ .gyro_x = 5000, .gyro_y = 5000, .gyro_z = 5000 }, 4, 8_000_000);
+    try testing.expectEqual(ev1.gamepad.ax, ev_gyro.gamepad.ax);
+    try testing.expectEqual(@as(i16, -222), ev_gyro.gamepad.ay);
+    try testing.expectEqual(ema_after_1, m.gyro_proc.ema_x);
+
+    // Explicit zero accel delta (such as sequence_gate neutralDelta) clears held tilt output.
+    const ev_zero_accel = try m.apply(.{ .accel_x = 0, .accel_y = 0, .accel_z = 0, .ax = 111, .ay = -222 }, 4, 12_000_000);
+    try testing.expectEqual(@as(i16, 111), ev_zero_accel.gamepad.ax);
+    try testing.expectEqual(@as(i16, -222), ev_zero_accel.gamepad.ay);
+}
+
+test "e2e: gyro mouse — explicit zero IMU delta still decays EMA" {
+    const allocator = testing.allocator;
+    var ctx = try makeMapper(
+        \\[gyro]
+        \\mode = "mouse"
+        \\sensitivity = 60.0
+        \\deadzone = 0
+        \\smoothing = 0.5
+    , allocator);
+    defer ctx.deinit();
+    var m = &ctx.mapper;
+
+    _ = try m.apply(.{ .gyro_y = 10000 }, 4, 0);
+    const ema1 = m.gyro_proc.ema_x;
+    try testing.expect(ema1 > 0);
+
+    _ = try m.apply(.{ .gyro_x = 0, .gyro_y = 0, .gyro_z = 0 }, 4, 4_000_000);
+    try testing.expect(@abs(m.gyro_proc.ema_x - ema1 * 0.5) < 0.01);
+}
