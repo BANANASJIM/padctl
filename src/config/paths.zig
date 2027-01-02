@@ -15,7 +15,7 @@ pub fn systemConfigDir() []const u8 {
 }
 
 pub fn dataDir() []const u8 {
-    return "/usr/share/padctl";
+    return std.posix.getenv("PADCTL_DATA_DIR") orelse "/usr/share/padctl";
 }
 
 /// Returns the directory for padctl log/state files.

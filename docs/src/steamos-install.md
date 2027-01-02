@@ -50,6 +50,17 @@ The installer creates `~/.local/bin/padctl`. If `padctl` is not found in an
 already-open shell, run `hash -r` or open a new terminal. The full path remains
 available as a fallback.
 
+Device configs are searched with user priority:
+
+```text
+~/.config/padctl/devices/
+/etc/padctl/devices/
+/var/usrlocal/share/padctl/devices/
+```
+
+The daemon service uses this same search order, so files under
+`~/.config/padctl/devices/` override packaged device configs after a reload.
+
 ## Uninstall
 
 ```sh

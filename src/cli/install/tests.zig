@@ -255,7 +255,8 @@ test "install: generateServiceContent uses prefix" {
     const content = try generateServiceContent(allocator, "/usr/local");
     defer allocator.free(content);
     try testing.expect(std.mem.indexOf(u8, content, "/usr/local/bin/padctl") != null);
-    try testing.expect(std.mem.indexOf(u8, content, "--config-dir /usr/local/share/padctl/devices") != null);
+    try testing.expect(std.mem.indexOf(u8, content, "--config-dir") == null);
+    try testing.expect(std.mem.indexOf(u8, content, "Environment=PADCTL_DATA_DIR=/usr/local/share/padctl") != null);
     try testing.expect(std.mem.indexOf(u8, content, "WantedBy=default.target") != null);
     try testing.expect(std.mem.indexOf(u8, content, "ProtectHome") == null);
     try testing.expect(std.mem.indexOf(u8, content, "User=") == null);
@@ -2877,13 +2878,13 @@ test "install: generateServiceContent /usr prefix omits --config-dir" {
     try testing.expect(std.mem.indexOf(u8, content, "ExecStart=/usr/bin/padctl\n") != null);
 }
 
-test "install: generateServiceContent non-usr prefix includes --config-dir for its own share" {
+test "install: generateServiceContent non-usr prefix uses data dir environment" {
     const testing = std.testing;
     const allocator = testing.allocator;
     const content = try generateServiceContent(allocator, "/usr/local");
     defer allocator.free(content);
-    try testing.expect(std.mem.indexOf(u8, content, "--config-dir /usr/local/share/padctl/devices") != null);
-    try testing.expect(std.mem.indexOf(u8, content, "--config-dir /usr/share") == null);
+    try testing.expect(std.mem.indexOf(u8, content, "--config-dir") == null);
+    try testing.expect(std.mem.indexOf(u8, content, "Environment=PADCTL_DATA_DIR=/usr/local/share/padctl") != null);
 }
 
 test "install: atomicInstallBinary replaces destination atomically" {
