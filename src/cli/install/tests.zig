@@ -83,6 +83,10 @@ const PromptResult = mappings_mod.PromptResult;
 // phase.zig
 const run = phase_mod.run;
 const uninstall = phase_mod.uninstall;
+const shouldCleanupSteamOsUserLocalInstall = phase_mod.shouldCleanupSteamOsUserLocalInstall;
+const removeManagedUserPathLink = phase_mod.removeManagedUserPathLink;
+const removeLegacyUserPathBinary = phase_mod.removeLegacyUserPathBinary;
+const cleanupSteamOsUserLocalInstall = phase_mod.cleanupSteamOsUserLocalInstall;
 const inputGroupHintNeeded = phase_mod.inputGroupHintNeeded;
 const hostHasInputGroup = plan_mod.hostHasInputGroup;
 
@@ -4819,6 +4823,81 @@ test "uninstall: user scope routes to user systemctl only" {
         try testing.expect(!std.mem.eql(u8, c, "systemctl stop padctl.service"));
         try testing.expect(!std.mem.eql(u8, c, "systemctl disable padctl.service"));
     }
+}
+
+test "uninstall: staged SteamOS scope does not clean user-local files" {
+    try std.testing.expect(!shouldCleanupSteamOsUserLocalInstall(.package, true, .steamos));
+    try std.testing.expect(shouldCleanupSteamOsUserLocalInstall(.system, true, .steamos));
+}
+
+test "uninstall: removes only the installer-managed user PATH symlink" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(home);
+    try tmp.dir.makePath(".local/bin");
+
+    const link_path = try std.fmt.allocPrint(allocator, "{s}/.local/bin/padctl", .{home});
+    defer allocator.free(link_path);
+    try std.posix.symlink("/var/usrlocal/bin/padctl", link_path);
+    {
+        var silencer = try SilencedStdout.begin();
+        defer silencer.end();
+        try removeManagedUserPathLink(allocator, home, "", "/var/usrlocal");
+    }
+    var link_buf: [std.fs.max_path_bytes]u8 = undefined;
+    try std.testing.expectError(error.FileNotFound, std.fs.readLinkAbsolute(link_path, &link_buf));
+
+    try std.posix.symlink("/custom/padctl", link_path);
+    try removeManagedUserPathLink(allocator, home, "", "/var/usrlocal");
+    try std.testing.expectEqualStrings("/custom/padctl", try std.fs.readLinkAbsolute(link_path, &link_buf));
+}
+
+test "uninstall: removes a legacy regular user-local binary" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(home);
+    try tmp.dir.makePath(".local/bin");
+
+    const binary_path = try std.fmt.allocPrint(allocator, "{s}/.local/bin/padctl", .{home});
+    defer allocator.free(binary_path);
+    const file = try std.fs.createFileAbsolute(binary_path, .{});
+    file.close();
+
+    {
+        var silencer = try SilencedStdout.begin();
+        defer silencer.end();
+        try removeLegacyUserPathBinary(allocator, home);
+    }
+    try std.testing.expectError(error.FileNotFound, std.fs.accessAbsolute(binary_path, .{}));
+}
+
+test "uninstall: skips legacy share cleanup through symlinked home paths" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const home = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(home);
+    try tmp.dir.makePath(".local");
+    try tmp.dir.makePath("outside/padctl");
+    const outside = try tmp.dir.realpathAlloc(allocator, "outside");
+    defer allocator.free(outside);
+    try tmp.dir.symLink(outside, ".local/share", .{});
+
+    const marker = try std.fmt.allocPrint(allocator, "{s}/padctl/marker", .{outside});
+    defer allocator.free(marker);
+    const file = try std.fs.createFileAbsolute(marker, .{});
+    file.close();
+
+    {
+        var silencer = try SilencedStdout.begin();
+        defer silencer.end();
+        try cleanupSteamOsUserLocalInstall(allocator, home);
+    }
+    try std.fs.accessAbsolute(marker, .{});
 }
 
 // --- post-install daemon verification gate ---
