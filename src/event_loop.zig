@@ -88,6 +88,24 @@ pub fn monotonicNs() i128 {
     return @as(i128, ts.sec) * std.time.ns_per_s + @as(i128, ts.nsec);
 }
 
+/// Consume elapsed monotonic milliseconds since `last_ts.*`, advancing
+/// `last_ts.*` only by the whole milliseconds consumed so sub-millisecond
+/// remainders carry across high-rate and multi-interface wakeups without
+/// rounding up to 1 ms or double-counting frames drained in the same wakeup.
+/// Idle gaps >= 100 ms are capped at 100 ms and snap `last_ts.*` to `now`.
+fn takeElapsedDtMs(last_ts: *i128, now: i128) u32 {
+    if (now <= last_ts.*) return 0;
+    const elapsed_ns = now -| last_ts.*;
+    if (elapsed_ns < std.time.ns_per_ms) return 0;
+    const elapsed_ms: i128 = @divFloor(elapsed_ns, std.time.ns_per_ms);
+    if (elapsed_ms >= 100) {
+        last_ts.* = now;
+        return 100;
+    }
+    last_ts.* += elapsed_ms * std.time.ns_per_ms;
+    return @intCast(elapsed_ms);
+}
+
 /// Arm a timerfd for a one-shot timeout (it_interval = 0).
 pub fn armTimer(fd: posix.fd_t, timeout_ms: u32) void {
     const spec = linux.itimerspec{
@@ -746,7 +764,7 @@ pub const EventLoop = struct {
 
     /// No fresh report for the full delay, stale or not: release once through
     /// the same path a stale-triggered release takes.
-    fn onSequenceTimer(self: *EventLoop, ctx: EventLoopContext, dt_ms: u32, now: i128) void {
+    fn onSequenceTimer(self: *EventLoop, ctx: EventLoopContext, now: i128) void {
         var expiry: [8]u8 = undefined;
         _ = posix.read(self.sequence_timer_fd, &expiry) catch {};
         self.sequence_timer_armed = false;
@@ -758,7 +776,7 @@ pub const EventLoop = struct {
             @memset(gs.values[0..gs.count], 0);
             if (ctx.generic_output) |go| go.emitGeneric(gs) catch {};
         } else {
-            self.dispatchInputDelta(ctx, sequence_gate.neutralDelta(), 0, &.{}, dt_ms, now);
+            self.dispatchInputDelta(ctx, sequence_gate.neutralDelta(), 0, &.{}, takeElapsedDtMs(&self.last_ts, now), now);
         }
     }
 
@@ -1066,6 +1084,7 @@ pub const EventLoop = struct {
 
         // run() is re-entered on startup, mapping switch and reconnect.
         self.syncOutputState(ctx, true);
+        self.last_ts = monotonicNs();
 
         const timeout: ?posix.timespec = if (ctx.poll_timeout_ms) |ms|
             .{ .sec = @intCast(ms / 1000), .nsec = @intCast((ms % 1000) * 1_000_000) }
@@ -1082,9 +1101,6 @@ pub const EventLoop = struct {
             };
 
             const now = monotonicNs();
-            const dt_ns = now - self.last_ts;
-            const dt_ms: u32 = @intCast(@min(100, @max(1, @divFloor(dt_ns, 1_000_000))));
-            self.last_ts = now;
 
             self.checkStuckRumble(now);
 
@@ -1204,7 +1220,7 @@ pub const EventLoop = struct {
                                 }
                             }
                         }
-                        if (maybe_delta) |delta| self.dispatchInputDelta(ctx, delta, interface_id, buf[0..n], dt_ms, now);
+                        if (maybe_delta) |delta| self.dispatchInputDelta(ctx, delta, interface_id, buf[0..n], takeElapsedDtMs(&self.last_ts, now), now);
                     }
                 }
             }
@@ -1399,7 +1415,7 @@ pub const EventLoop = struct {
             }
 
             if (self.pollfds[Slots.sequence_timer].revents & posix.POLL.IN != 0) {
-                self.onSequenceTimer(ctx, dt_ms, now);
+                self.onSequenceTimer(ctx, now);
             }
 
             // Macro timerfd (slot 4): separate fd so macro delays cannot be
@@ -2389,23 +2405,26 @@ test "event_loop: sequence timer release, then a fresh report recovers (injected
         }
     }.run;
 
+    loop.last_ts = 0;
     feed(&loop, ctx, &.{ 0x01, 0x01, 0x00 }, 0 * ms); // baseline
     feed(&loop, ctx, &.{ 0x01, 0x02, 0x01 }, 10 * ms); // A down
     try testing.expectEqual(@as(u64, 1), loop.gamepad_state.buttons);
     try testing.expect(loop.sequence_timer_armed);
 
-    // Timer fires early: not silent long enough yet, so it re-arms for the rest.
-    loop.onSequenceTimer(ctx, 1, 300 * ms);
+    // Timer fires early: not silent long enough yet, so it re-arms and preserves last_ts.
+    loop.onSequenceTimer(ctx, 300 * ms);
     try testing.expectEqual(@as(u64, 1), loop.gamepad_state.buttons);
     try testing.expect(loop.sequence_timer_armed);
+    try testing.expectEqual(@as(i128, 0), loop.last_ts);
 
-    loop.onSequenceTimer(ctx, 1, 510 * ms);
+    loop.onSequenceTimer(ctx, 510 * ms);
     try testing.expectEqual(@as(u64, 0), loop.gamepad_state.buttons);
     try testing.expect(!loop.sequence_timer_armed);
     try testing.expectEqual(@as(usize, 2), out.diffs.items.len);
+    try testing.expectEqual(@as(i128, 510 * ms), loop.last_ts);
 
     // Nothing more to release until a fresh report arrives.
-    loop.onSequenceTimer(ctx, 1, 900 * ms);
+    loop.onSequenceTimer(ctx, 900 * ms);
     try testing.expectEqual(@as(usize, 2), out.diffs.items.len);
 
     feed(&loop, ctx, &.{ 0x01, 0x03, 0x01 }, 1000 * ms);
@@ -2831,4 +2850,95 @@ test "event_loop: keepalive timer writes padded command and survives output quie
     try testing.expect(loop.keepalive == null);
     pfd[0].revents = 0;
     try testing.expectEqual(@as(usize, 0), try posix.poll(&pfd, 20));
+}
+
+test "event_loop: takeElapsedDtMs consumes elapsed time once per wakeup" {
+    var last_ts: i128 = 10_000_000;
+    const now: i128 = 12_300_000; // +2.3 ms
+
+    // First frame drained in the wakeup consumes 2 ms, carrying 0.3 ms forward.
+    try testing.expectEqual(@as(u32, 2), takeElapsedDtMs(&last_ts, now));
+    try testing.expectEqual(@as(i128, 12_000_000), last_ts);
+
+    // Second frame drained in the same wakeup gets 0 ms (no double-counting).
+    try testing.expectEqual(@as(u32, 0), takeElapsedDtMs(&last_ts, now));
+    try testing.expectEqual(@as(i128, 12_000_000), last_ts);
+
+    // Next wakeup 0.8 ms later reaches +1.1 ms total and consumes 1 ms.
+    try testing.expectEqual(@as(u32, 1), takeElapsedDtMs(&last_ts, 13_100_000));
+    try testing.expectEqual(@as(i128, 13_000_000), last_ts);
+}
+
+test "event_loop: takeElapsedDtMs carries sub-ms remainder across dual-interface wakeups" {
+    // Simulate 800 Hz IF1 (every 1.25 ms, non-integer ms) interleaved with 500 Hz
+    // IF0 (every 2.0 ms, offset by 0.4 ms) over exactly 1000 ms. Total integrated
+    // dt_ms must equal 1000 (dropping sub-ms remainders would under-count).
+    var last_ts: i128 = 0;
+    var total_ms: u64 = 0;
+    var t_if1: i128 = 1_250_000;
+    var t_if0: i128 = 400_000;
+    const end_ns: i128 = 1_000_000_000;
+
+    while (t_if1 <= end_ns or t_if0 <= end_ns) {
+        const now = @min(t_if1, t_if0);
+        if (t_if1 == now) {
+            total_ms += takeElapsedDtMs(&last_ts, now);
+            t_if1 += 1_250_000;
+        }
+        if (t_if0 == now) {
+            total_ms += takeElapsedDtMs(&last_ts, now);
+            t_if0 += 2_000_000;
+        }
+    }
+    try testing.expectEqual(@as(u64, 1000), total_ms);
+}
+
+test "event_loop: takeElapsedDtMs caps idle gaps at 100ms and guards non-positive elapsed" {
+    var last_ts: i128 = 50_000_000;
+    try testing.expectEqual(@as(u32, 0), takeElapsedDtMs(&last_ts, 49_000_000));
+    try testing.expectEqual(@as(u32, 0), takeElapsedDtMs(&last_ts, 50_000_000));
+    try testing.expectEqual(@as(u32, 0), takeElapsedDtMs(&last_ts, 50_999_999));
+
+    // Exact 99.999999 ms boundary: returns 99 and carries 999_999 ns remainder.
+    try testing.expectEqual(@as(u32, 99), takeElapsedDtMs(&last_ts, 149_999_999));
+    try testing.expectEqual(@as(i128, 149_000_000), last_ts);
+
+    // Exact 100.0 ms boundary caps at 100 and snaps last_ts to now.
+    try testing.expectEqual(@as(u32, 100), takeElapsedDtMs(&last_ts, 249_000_000));
+    try testing.expectEqual(@as(i128, 249_000_000), last_ts);
+
+    // 250.5 ms idle gap caps at 100 ms and snaps last_ts to now (no backlog carry).
+    try testing.expectEqual(@as(u32, 100), takeElapsedDtMs(&last_ts, 499_500_000));
+    try testing.expectEqual(@as(i128, 499_500_000), last_ts);
+    try testing.expectEqual(@as(u32, 0), takeElapsedDtMs(&last_ts, 499_900_000));
+}
+
+test "event_loop: stick mouse displacement matches across single vs dual-interface wakeups" {
+    const stick = @import("core/stick.zig");
+    const cfg = stick.StickConfig{ .mode = "mouse", .deadzone = 1500, .sensitivity = 40.0 };
+
+    // Single 500 Hz interface over 500 ms (250 frames at 2 ms intervals)
+    var sp_single = stick.StickProcessor{};
+    var last_single: i128 = 0;
+    var rel_single: i32 = 0;
+    for (1..251) |i| {
+        const dt = takeElapsedDtMs(&last_single, @as(i128, @intCast(i)) * 2_000_000);
+        rel_single += sp_single.process(&cfg, 20000, 0, dt).rel_x;
+    }
+
+    // Dual-interface: 500 Hz IF1 + asynchronous 500 Hz IF0 (offset 0.6 ms) + same-wakeup bursts
+    var sp_dual = stick.StickProcessor{};
+    var last_dual: i128 = 0;
+    var rel_dual: i32 = 0;
+    for (1..251) |i| {
+        const base: i128 = @as(i128, @intCast(i)) * 2_000_000;
+        // IF0 arrives 0.6 ms before IF1
+        rel_dual += sp_dual.process(&cfg, 20000, 0, takeElapsedDtMs(&last_dual, base - 600_000)).rel_x;
+        // IF1 arrives at base, plus an extra same-wakeup IF0 burst
+        rel_dual += sp_dual.process(&cfg, 20000, 0, takeElapsedDtMs(&last_dual, base)).rel_x;
+        rel_dual += sp_dual.process(&cfg, 20000, 0, takeElapsedDtMs(&last_dual, base)).rel_x;
+    }
+
+    try testing.expect(rel_single > 0);
+    try testing.expectEqual(rel_single, rel_dual);
 }
