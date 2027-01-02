@@ -30,24 +30,32 @@ curl -fsSL https://raw.githubusercontent.com/BANANASJIM/padctl/main/scripts/stea
 ## Verify
 
 ```sh
-systemctl --user status padctl.service
 loginctl show-user "$USER" -p Linger
-padctl status
-padctl doctor
+/usr/local/bin/padctl status
+/usr/local/bin/padctl doctor
 ```
 
 Expected results: `padctl.service` is enabled and active, `Linger=yes`, and the controller appears as managed by padctl.
 
+If `/usr/local` was read-only and the installer used `/var/usrlocal`, use the full binary path:
+
+```sh
+loginctl show-user "$USER" -p Linger
+/var/usrlocal/bin/padctl status
+/var/usrlocal/bin/padctl doctor
+```
+
 ## Uninstall
 
 ```sh
-sudo padctl uninstall --immutable --prefix /usr/local --mapping vader5
+sudo /usr/local/bin/padctl uninstall --immutable --prefix /usr/local
 ```
 
 If installation selected `/var/usrlocal`, use that prefix instead:
 
 ```sh
-sudo padctl uninstall --immutable --prefix /var/usrlocal --mapping vader5
+sudo /var/usrlocal/bin/padctl uninstall --immutable --prefix /var/usrlocal
 ```
 
+Add `--mapping <name>` to either uninstall command when removing that system mapping.
 User mappings under `~/.config/padctl/` remain untouched.

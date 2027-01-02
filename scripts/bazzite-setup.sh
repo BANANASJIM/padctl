@@ -89,8 +89,9 @@ run_user_systemctl() {
     local output status
     if output="$(systemctl --user "$@" 2>&1 >/dev/null)"; then
         return 0
+    else
+        status=$?
     fi
-    status=$?
     if [[ "$output" != *"Failed to connect to bus"* && "$output" != *"No medium found"* ]]; then
         return "$status"
     fi

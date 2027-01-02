@@ -9,6 +9,7 @@ set -euo pipefail
 MAPPING="${MAPPING:-}"
 VERSION="${PADCTL_VERSION:-}"
 PREFIX="${PADCTL_PREFIX:-/usr/local}"
+PREFIX_EXPLICIT=false
 REPO="BANANASJIM/padctl"
 
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
@@ -27,7 +28,7 @@ while [[ $# -gt 0 ]]; do
             VERSION="$2"; shift 2 ;;
         --prefix)
             [[ -n "${2:-}" ]] || { err "--prefix requires a path"; exit 1; }
-            PREFIX="$2"; shift 2 ;;
+            PREFIX="$2"; PREFIX_EXPLICIT=true; shift 2 ;;
         --help|-h)
             cat <<'USAGE'
 Usage: bash steamos-setup.sh [options]
@@ -45,15 +46,18 @@ USAGE
 done
 
 if [[ ! -f /usr/lib/rauc/atomic-update-keep.conf ]] &&
-   ! grep -Eq '^ID=["'"']?steamos["'"']?$' /etc/os-release 2>/dev/null; then
+   ! grep -Eq "^ID=[\"']?steamos[\"']?$" /etc/os-release 2>/dev/null; then
     err "This script requires SteamOS"
     exit 1
 fi
 
 run_user_systemctl() {
     local output status
-    if output="$(systemctl --user "$@" 2>&1 >/dev/null)"; then return 0; fi
-    status=$?
+    if output="$(systemctl --user "$@" 2>&1 >/dev/null)"; then
+        return 0
+    else
+        status=$?
+    fi
     [[ "$output" == *"Failed to connect to bus"* || "$output" == *"No medium found"* ]] || return "$status"
     local uid user runtime bus
     uid="$(id -u)"; user="$(id -un)"; runtime="/run/user/$uid"; bus="$runtime/bus"
@@ -83,7 +87,10 @@ ensure_user_service() {
         warn "Could not start padctl.service"
 }
 
-if ! sudo test -w "$PREFIX"; then
+if $PREFIX_EXPLICIT; then
+    sudo mkdir -p "$PREFIX" || { err "Could not create explicit prefix: $PREFIX"; exit 1; }
+    sudo test -w "$PREFIX" || { err "Explicit prefix is not writable: $PREFIX"; exit 1; }
+elif ! sudo test -w "$PREFIX"; then
     PREFIX=/var/usrlocal
     sudo mkdir -p "$PREFIX"
     sudo test -w "$PREFIX" || { err "No writable SteamOS install prefix"; exit 1; }
