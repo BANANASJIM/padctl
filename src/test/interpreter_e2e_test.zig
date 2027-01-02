@@ -141,15 +141,6 @@ fn makeFrame(left_x: i16, left_y_raw: i16, buttons_byte: u8, lt: u8) [32]u8 {
     return raw;
 }
 
-fn makeVader5ButtonFrame(buttons: u32) [32]u8 {
-    var raw = [_]u8{0} ** 32;
-    raw[0] = 0x5a;
-    raw[1] = 0xa5;
-    raw[2] = 0xef;
-    std.mem.writeInt(u32, raw[11..15], buttons, .little);
-    return raw;
-}
-
 fn makeVader5StandardFrame(buttons: u16) [20]u8 {
     var raw = [_]u8{0} ** 20;
     raw[1] = 0x14;

@@ -812,6 +812,19 @@ test "interpreter: standard report: basic buttons from IF0" {
     try testing.expect(mask & btnBit(.A) != 0);
     try testing.expect(mask & btnBit(.DPadUp) != 0);
     try testing.expectEqual(@as(u64, 0), mask & (btnBit(.C) | btnBit(.M1) | btnBit(.Home)));
+    // Non-button fields stay null so interleaved IF0 reports do not replay IMU/stick data.
+    try testing.expectEqual(@as(?i16, null), delta.ax);
+    try testing.expectEqual(@as(?i16, null), delta.ay);
+    try testing.expectEqual(@as(?i16, null), delta.rx);
+    try testing.expectEqual(@as(?i16, null), delta.ry);
+    try testing.expectEqual(@as(?u8, null), delta.lt);
+    try testing.expectEqual(@as(?u8, null), delta.rt);
+    try testing.expectEqual(@as(?i16, null), delta.gyro_x);
+    try testing.expectEqual(@as(?i16, null), delta.gyro_y);
+    try testing.expectEqual(@as(?i16, null), delta.gyro_z);
+    try testing.expectEqual(@as(?i16, null), delta.accel_x);
+    try testing.expectEqual(@as(?i16, null), delta.accel_y);
+    try testing.expectEqual(@as(?i16, null), delta.accel_z);
 }
 
 test "interpreter: standard and extended reports merge their buttons in one state" {

@@ -1634,6 +1634,7 @@ test "device: load flydigi/vader5.toml succeeds" {
     // report may replace the other's bits.
     try std.testing.expect(cfg.report[0].button_group.?.partial);
     try std.testing.expect(cfg.report[1].button_group.?.partial);
+    try std.testing.expect(partialButtonGroupIssue(&cfg) == null);
     try std.testing.expectEqual(
         @as(?i64, 3),
         cfg.device.init.?.response_command_prefix_len,
