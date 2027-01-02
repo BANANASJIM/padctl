@@ -21,6 +21,7 @@ curl -fsSL https://raw.githubusercontent.com/BANANASJIM/padctl/main/scripts/stea
 ## What It Installs
 
 - Prebuilt `padctl` release under `/usr/local` or `/var/usrlocal` when `/usr/local` is read-only.
+- User command link at `~/.local/bin/padctl`, pointing to the installed binary.
 - User systemd service under `/etc/systemd/user/`.
 - udev rules under `/etc/udev/rules.d/`.
 - `uhid` and `uinput` module loading under `/etc/modules-load.d/`.
@@ -31,8 +32,8 @@ curl -fsSL https://raw.githubusercontent.com/BANANASJIM/padctl/main/scripts/stea
 
 ```sh
 loginctl show-user "$USER" -p Linger
-/usr/local/bin/padctl status
-/usr/local/bin/padctl doctor
+padctl status
+padctl doctor
 ```
 
 Expected results: `padctl.service` is enabled and active, `Linger=yes`, and the controller appears as managed by padctl.
@@ -41,9 +42,13 @@ If `/usr/local` was read-only and the installer used `/var/usrlocal`, use the fu
 
 ```sh
 loginctl show-user "$USER" -p Linger
-/var/usrlocal/bin/padctl status
-/var/usrlocal/bin/padctl doctor
+padctl status
+padctl doctor
 ```
+
+The installer creates `~/.local/bin/padctl`. If `padctl` is not found in an
+already-open shell, run `hash -r` or open a new terminal. The full path remains
+available as a fallback.
 
 ## Uninstall
 
@@ -58,4 +63,6 @@ sudo /var/usrlocal/bin/padctl uninstall --immutable --prefix /var/usrlocal
 ```
 
 Add `--mapping <name>` to either uninstall command when removing that system mapping.
+The installer-managed `~/.local/bin/padctl` symlink is removed when it points to
+the uninstalled prefix. Other user files under `~/.local` remain untouched.
 User mappings under `~/.config/padctl/` remain untouched.

@@ -95,6 +95,28 @@ ensure_user_service() {
     return 1
 }
 
+install_user_path_link() {
+    local link="$HOME/.local/bin/padctl"
+    local target="$PREFIX/bin/padctl"
+    local existing
+
+    mkdir -p "$(dirname "$link")"
+    if [[ -L "$link" ]]; then
+        existing="$(readlink "$link")"
+        if [[ "$existing" != "$target" ]]; then
+            rm -f "$link"
+            ln -s "$target" "$link"
+        fi
+    elif [[ -e "$link" ]]; then
+        warn "Could not create $link: a non-symlink already exists"
+        return 0
+    else
+        ln -s "$target" "$link"
+    fi
+    hash -r 2>/dev/null || true
+    ok "Command link installed: $link -> $target"
+}
+
 if $PREFIX_EXPLICIT; then
     [[ "$PREFIX" != *[[:space:]]* ]] || { err "Explicit prefix cannot contain whitespace: $PREFIX"; exit 1; }
     sudo mkdir -p "$PREFIX" || { err "Could not create explicit prefix: $PREFIX"; exit 1; }
@@ -143,6 +165,7 @@ install_args=(install --prefix "$PREFIX" --immutable)
 [[ -n "$MAPPING" ]] && install_args+=(--mapping "$MAPPING" --force-mapping --force-binding)
 info "Installing padctl to $PREFIX..."
 sudo "$binary" "${install_args[@]}"
+install_user_path_link
 ensure_user_service || { err "padctl.service failed to start"; exit 1; }
 
 if [[ -n "$MAPPING" ]]; then
