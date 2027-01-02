@@ -70,6 +70,11 @@ stop_existing_services() {
     if run_user_systemctl is-active padctl.service; then
         run_user_systemctl stop padctl.service || warn "Could not stop existing user service"
     fi
+    if [[ -e "$HOME/.config/systemd/user/padctl.service" || -L "$HOME/.config/systemd/user/padctl.service" ]]; then
+        run_user_systemctl disable padctl.service >/dev/null 2>&1 || true
+        rm -f "$HOME/.config/systemd/user/padctl.service" \
+            "$HOME/.config/systemd/user/default.target.wants/padctl.service"
+    fi
     if systemctl is-active --quiet padctl.service 2>/dev/null || systemctl is-enabled --quiet padctl.service 2>/dev/null; then
         sudo systemctl disable --now padctl.service >/dev/null 2>&1 || warn "Could not stop legacy system service"
     fi
