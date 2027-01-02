@@ -83,11 +83,15 @@ ensure_user_service() {
     fi
     run_user_systemctl daemon-reload || true
     run_user_systemctl enable padctl.service || warn "Could not enable user service"
-    run_user_systemctl restart padctl.service || run_user_systemctl start padctl.service || \
-        warn "Could not start padctl.service"
+    if run_user_systemctl restart padctl.service || run_user_systemctl start padctl.service; then
+        return 0
+    fi
+    warn "Could not start padctl.service"
+    return 1
 }
 
 if $PREFIX_EXPLICIT; then
+    [[ "$PREFIX" != *[[:space:]]* ]] || { err "Explicit prefix cannot contain whitespace: $PREFIX"; exit 1; }
     sudo mkdir -p "$PREFIX" || { err "Could not create explicit prefix: $PREFIX"; exit 1; }
     sudo test -w "$PREFIX" || { err "Explicit prefix is not writable: $PREFIX"; exit 1; }
 elif ! sudo test -w "$PREFIX"; then
@@ -134,7 +138,7 @@ install_args=(install --prefix "$PREFIX" --immutable)
 [[ -n "$MAPPING" ]] && install_args+=(--mapping "$MAPPING" --force-mapping --force-binding)
 info "Installing padctl to $PREFIX..."
 sudo "$binary" "${install_args[@]}"
-ensure_user_service
+ensure_user_service || { err "padctl.service failed to start"; exit 1; }
 
 if [[ -n "$MAPPING" ]]; then
     "$PREFIX/bin/padctl" switch "$MAPPING" >/dev/null 2>&1 || \
