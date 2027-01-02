@@ -165,14 +165,26 @@ For the Vader 5 Pro (its config unbinds the kernel driver), unplug and replug th
 </details>
 
 <details>
-<summary><b>Bazzite / SteamOS / immutable distros</b></summary>
+<summary><b>Bazzite / immutable distros</b></summary>
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/BANANASJIM/padctl/main/scripts/bazzite-setup.sh \
   | bash -s -- --mapping vader5
 ```
 
-Replace `vader5` with your mapping, or drop `--mapping`. See the [immutable install guide](https://bananasjim.github.io/padctl/immutable-install.html).
+Replace `vader5` with your mapping, or drop `--mapping`. See the [Bazzite install guide](https://bananasjim.github.io/padctl/immutable-install.html).
+
+</details>
+
+<details>
+<summary><b>SteamOS / Steam Deck</b></summary>
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/BANANASJIM/padctl/main/scripts/steamos-setup.sh \
+  | bash -s -- --mapping vader5
+```
+
+This downloads the latest prebuilt release. See the [SteamOS install guide](https://bananasjim.github.io/padctl/steamos-install.html).
 
 </details>
 
