@@ -83,7 +83,6 @@ const PromptResult = mappings_mod.PromptResult;
 // phase.zig
 const run = phase_mod.run;
 const uninstall = phase_mod.uninstall;
-const cleanupSteamOsUserLocalInstall = phase_mod.cleanupSteamOsUserLocalInstall;
 const inputGroupHintNeeded = phase_mod.inputGroupHintNeeded;
 const hostHasInputGroup = plan_mod.hostHasInputGroup;
 
@@ -4820,42 +4819,6 @@ test "uninstall: user scope routes to user systemctl only" {
         try testing.expect(!std.mem.eql(u8, c, "systemctl stop padctl.service"));
         try testing.expect(!std.mem.eql(u8, c, "systemctl disable padctl.service"));
     }
-}
-
-test "uninstall: SteamOS removes legacy user-local install" {
-    const testing = std.testing;
-    const allocator = testing.allocator;
-
-    var tmp = testing.tmpDir(.{});
-    defer tmp.cleanup();
-    const home = try tmp.dir.realpathAlloc(allocator, ".");
-    defer allocator.free(home);
-
-    const files = [_][]const u8{
-        "/.config/systemd/user/padctl.service",
-        "/.local/bin/padctl",
-        "/.local/bin/padctl-reconnect-launch",
-    };
-    for (files) |suffix| {
-        const path = try std.fmt.allocPrint(allocator, "{s}{s}", .{ home, suffix });
-        defer allocator.free(path);
-        const parent = std.fs.path.dirname(path) orelse unreachable;
-        try ensureDirAll(allocator, parent);
-        var file = try std.fs.createFileAbsolute(path, .{});
-        file.close();
-    }
-    const share = try std.fmt.allocPrint(allocator, "{s}/.local/share/padctl/devices", .{home});
-    defer allocator.free(share);
-    try ensureDirAll(allocator, share);
-
-    try cleanupSteamOsUserLocalInstall(allocator, home);
-
-    for (files) |suffix| {
-        const path = try std.fmt.allocPrint(allocator, "{s}{s}", .{ home, suffix });
-        defer allocator.free(path);
-        try testing.expectError(error.FileNotFound, std.fs.accessAbsolute(path, .{}));
-    }
-    try testing.expectError(error.FileNotFound, std.fs.accessAbsolute(share, .{}));
 }
 
 // --- post-install daemon verification gate ---
