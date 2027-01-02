@@ -455,6 +455,14 @@ pub fn cleanupSteamOsUserLocalInstall(allocator: std.mem.Allocator, home: []cons
     std.fs.deleteTreeAbsolute(legacy_share) catch {};
 }
 
+pub fn shouldCleanupSteamOsUserLocalInstall(
+    scope: scope_mod.LifecycleScope,
+    is_root: bool,
+    immutable_kind: plan_mod.ImmutableKind,
+) bool {
+    return scope != .package and is_root and immutable_kind == .steamos;
+}
+
 pub fn uninstall(allocator: std.mem.Allocator, opts: InstallOptions) !void {
     const real_uid = std.os.linux.getuid();
     const effective_uid: u32 = test_euid_override orelse @intCast(real_uid);
@@ -489,7 +497,7 @@ pub fn uninstall(allocator: std.mem.Allocator, opts: InstallOptions) !void {
 
     var target_home: ?[]const u8 = null;
     defer if (target_home) |home| allocator.free(home);
-    if (is_root and sudo_user != null and sudo_user.?.len != 0 and
+    if (scope != .package and is_root and sudo_user != null and sudo_user.?.len != 0 and
         (scope == .user or immutable_kind == .steamos))
     {
         target_home = try migration.resolveTargetHome(allocator);
@@ -634,7 +642,7 @@ pub fn uninstall(allocator: std.mem.Allocator, opts: InstallOptions) !void {
     // SteamOS installs made before /var/usrlocal was available could fall back
     // to the invoking user's ~/.local prefix. Remove those legacy artifacts
     // when uninstall is invoked through sudo on SteamOS.
-    if (is_root and immutable_kind == .steamos) {
+    if (shouldCleanupSteamOsUserLocalInstall(scope, is_root, immutable_kind)) {
         if (target_home) |home| {
             try cleanupSteamOsUserLocalInstall(allocator, home);
         }

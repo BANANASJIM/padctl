@@ -83,6 +83,7 @@ const PromptResult = mappings_mod.PromptResult;
 // phase.zig
 const run = phase_mod.run;
 const uninstall = phase_mod.uninstall;
+const shouldCleanupSteamOsUserLocalInstall = phase_mod.shouldCleanupSteamOsUserLocalInstall;
 const inputGroupHintNeeded = phase_mod.inputGroupHintNeeded;
 const hostHasInputGroup = plan_mod.hostHasInputGroup;
 
@@ -4819,6 +4820,11 @@ test "uninstall: user scope routes to user systemctl only" {
         try testing.expect(!std.mem.eql(u8, c, "systemctl stop padctl.service"));
         try testing.expect(!std.mem.eql(u8, c, "systemctl disable padctl.service"));
     }
+}
+
+test "uninstall: staged SteamOS scope does not clean user-local files" {
+    try std.testing.expect(!shouldCleanupSteamOsUserLocalInstall(.package, true, .steamos));
+    try std.testing.expect(shouldCleanupSteamOsUserLocalInstall(.system, true, .steamos));
 }
 
 // --- post-install daemon verification gate ---
