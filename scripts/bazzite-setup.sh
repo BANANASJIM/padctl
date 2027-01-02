@@ -1,5 +1,5 @@
 #!/bin/bash
-# bazzite-setup.sh — Full padctl setup for Bazzite / SteamOS / Immutable Linux
+# bazzite-setup.sh — Full padctl setup for Bazzite / Immutable Linux
 #
 # Installs dependencies, builds padctl, and configures the system.
 # Safe to run multiple times — idempotent for deps, always reinstalls padctl.
@@ -89,8 +89,9 @@ run_user_systemctl() {
     local output status
     if output="$(systemctl --user "$@" 2>&1 >/dev/null)"; then
         return 0
+    else
+        status=$?
     fi
-    status=$?
     if [[ "$output" != *"Failed to connect to bus"* && "$output" != *"No medium found"* ]]; then
         return "$status"
     fi
@@ -134,8 +135,7 @@ stop_existing_padctl_services() {
 }
 
 ensure_user_padctl_service() {
-    # Enable user linger so the user service starts on boot without a desktop
-    # login (for example in SteamOS or Bazzite Gaming Mode).
+    # Enable user linger so the user service starts on boot without a desktop login.
     if command -v loginctl >/dev/null 2>&1 && command -v sudo >/dev/null 2>&1; then
         local user
         user="$(id -un 2>/dev/null || true)"
@@ -318,16 +318,13 @@ IS_IMMUTABLE=false
 if [[ -f /run/ostree-booted ]]; then
     IS_IMMUTABLE=true
     ok "Immutable OS detected (ostree)"
-elif [[ -f /usr/lib/rauc/atomic-update-keep.conf ]] || { [[ -f /etc/os-release ]] && grep -Eq "^ID=[\"']?steamos[\"']?$" /etc/os-release 2>/dev/null; }; then
-    IS_IMMUTABLE=true
-    ok "Immutable OS detected (SteamOS)"
 elif findmnt -n -o OPTIONS / 2>/dev/null | grep -q '\bro\b'; then
     # Root filesystem mounted read-only (non-ostree immutable)
     IS_IMMUTABLE=true
     ok "Immutable OS detected (read-only root)"
 else
     warn "This does not appear to be an immutable OS."
-    warn "This script is designed for Bazzite, SteamOS, and other immutable Linux distros."
+    warn "This script is designed for Bazzite and Fedora Atomic systems."
     read -rp "Continue anyway? [y/N] " yn
     [[ "$yn" =~ ^[Yy] ]] || exit 0
 fi

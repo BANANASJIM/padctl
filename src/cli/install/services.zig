@@ -27,11 +27,13 @@ pub var test_stop_force_error: ?anyerror = null;
 /// Device-node access for the daemon comes from udev GROUP="input" MODE="0660"
 /// rules plus desktop uaccess ACLs, not from the unit.
 pub fn generateServiceContent(allocator: std.mem.Allocator, prefix: []const u8) ![]const u8 {
-    const exec_start = if (std.mem.eql(u8, prefix, "/usr"))
-        try std.fmt.allocPrint(allocator, "{s}/bin/padctl", .{prefix})
-    else
-        try std.fmt.allocPrint(allocator, "{s}/bin/padctl --config-dir {s}/share/padctl/devices", .{ prefix, prefix });
+    const exec_start = try std.fmt.allocPrint(allocator, "{s}/bin/padctl", .{prefix});
     defer allocator.free(exec_start);
+    const data_dir = if (std.mem.eql(u8, prefix, "/usr"))
+        "/usr/share/padctl"
+    else
+        try std.fmt.allocPrint(allocator, "{s}/share/padctl", .{prefix});
+    defer if (!std.mem.eql(u8, prefix, "/usr")) allocator.free(data_dir);
 
     return std.fmt.allocPrint(allocator,
         \\[Unit]
@@ -41,6 +43,7 @@ pub fn generateServiceContent(allocator: std.mem.Allocator, prefix: []const u8) 
         \\[Service]
         \\Type=simple
         \\ExecStart={s}
+        \\Environment=PADCTL_DATA_DIR={s}
         \\Restart=on-failure
         \\RestartSec=3
         \\# Canonical state/log dir: $XDG_STATE_HOME/padctl on user services,
@@ -53,7 +56,7 @@ pub fn generateServiceContent(allocator: std.mem.Allocator, prefix: []const u8) 
         \\[Install]
         \\WantedBy=default.target
         \\
-    , .{exec_start});
+    , .{ exec_start, data_dir });
 }
 
 pub const immutable_dropin_content =

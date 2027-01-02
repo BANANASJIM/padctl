@@ -1808,6 +1808,16 @@ fn resolveDefaultMapping(allocator: std.mem.Allocator, socket_path: []const u8, 
 
 /// Save the current mapping choice to ~/.config/padctl/config.toml so that
 /// bare `padctl switch` can restore it next time.
+fn canonicalMappingName(allocator: std.mem.Allocator, mapping_name: []const u8) ![]u8 {
+    if (mapping_name.len == 0 or mapping_name[0] != '/')
+        return allocator.dupe(u8, mapping_name);
+
+    const base = std.fs.path.basename(mapping_name);
+    if (std.mem.endsWith(u8, base, ".toml"))
+        return allocator.dupe(u8, base[0 .. base.len - ".toml".len]);
+    return allocator.dupe(u8, base);
+}
+
 fn saveToUserConfig(allocator: std.mem.Allocator, mapping_name: []const u8, socket_path: []const u8, _: anytype) void {
     const socket_client = @import("cli/socket_client.zig");
     const paths = @import("config/paths.zig");
@@ -1821,13 +1831,16 @@ fn saveToUserConfig(allocator: std.mem.Allocator, mapping_name: []const u8, sock
     const user_dir = paths.userConfigDir(allocator) catch return;
     defer allocator.free(user_dir);
 
+    const persisted_name = canonicalMappingName(allocator, mapping_name) catch return;
+    defer allocator.free(persisted_name);
+
     // Ensure dir exists.
     std.fs.makeDirAbsolute(user_dir) catch |e| switch (e) {
         error.PathAlreadyExists => {},
         else => return,
     };
 
-    writeConfigToml(allocator, user_dir, device_name, mapping_name) catch {
+    writeConfigToml(allocator, user_dir, device_name, persisted_name) catch {
         std.log.warn("could not save to ~/.config/padctl/config.toml (file may be malformed)", .{});
         return;
     };
@@ -2670,6 +2683,13 @@ test "writeConfigToml: updates mapping while preserving output_profile" {
     try testing.expectEqual(@as(usize, 1), devs.len);
     try testing.expectEqualStrings("racing", devs[0].default_mapping.?);
     try testing.expectEqualStrings("dualsense-edge", devs[0].output_profile.?);
+}
+
+test "canonicalMappingName: stores mapping names instead of TOML paths" {
+    const allocator = testing.allocator;
+    const name = try canonicalMappingName(allocator, "/etc/padctl/mappings/vader5.toml");
+    defer allocator.free(name);
+    try testing.expectEqualStrings("vader5", name);
 }
 
 test "writeDefaultForAllDevices: zero [[device]] entries returns 0" {
