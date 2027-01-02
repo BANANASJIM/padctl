@@ -138,6 +138,7 @@ pub fn run(allocator: std.mem.Allocator, opts: InstallOptions) !void {
             \\Standard install will not work correctly on this system.
             \\
             \\Re-run with: sudo padctl install --immutable --prefix /usr/local
+            \\(or --prefix /var/usrlocal if /usr/local is read-only)
             \\
             \\This routes systemd units and udev rules to /etc/ where they persist
             \\across updates. Use --no-immutable to force standard install.
@@ -192,7 +193,7 @@ pub fn run(allocator: std.mem.Allocator, opts: InstallOptions) !void {
     try udev.cleanupLegacyUdevFiles(allocator, &plan);
     try udev.writeImuUdevRules(allocator, &plan);
     udev.writeModulesLoad(allocator, plan.opts.destdir, plan.prefix, plan.effective_immutable);
-    if (plan.effective_immutable) {
+    if (plan.write_steamos_atomic_update) {
         udev.writeSteamOsAtomicUpdateConfig(allocator, plan.opts.destdir);
     }
 
@@ -640,6 +641,19 @@ pub fn uninstall(allocator: std.mem.Allocator, opts: InstallOptions) !void {
             _ = std.posix.write(std.posix.STDOUT_FILENO, path) catch {};
             _ = std.posix.write(std.posix.STDOUT_FILENO, "\n") catch {};
         } else |_| {}
+
+        const user_dropin = try std.fmt.allocPrint(allocator, "{s}/etc/systemd/user/padctl.service.d/immutable.conf", .{destdir});
+        defer allocator.free(user_dropin);
+        if (std.fs.deleteFileAbsolute(user_dropin)) |_| {
+            _ = std.posix.write(std.posix.STDOUT_FILENO, "  removed ") catch {};
+            _ = std.posix.write(std.posix.STDOUT_FILENO, user_dropin) catch {};
+            _ = std.posix.write(std.posix.STDOUT_FILENO, "\n") catch {};
+        } else |_| {}
+
+        // Only remove the drop-in directory when empty so user-authored drop-ins survive.
+        const user_dropin_dir = try std.fmt.allocPrint(allocator, "{s}/etc/systemd/user/padctl.service.d", .{destdir});
+        defer allocator.free(user_dropin_dir);
+        std.fs.deleteDirAbsolute(user_dropin_dir) catch {};
     }
 
     if (effective_immutable) {

@@ -21,17 +21,17 @@ bash scripts/bazzite-setup.sh
 
 What the script does:
 
-1. **Detects** immutable OS (checks for ostree, read-only `/usr`, or SteamOS)
+1. **Detects** immutable OS (checks for ostree, SteamOS, or a read-only root)
 2. **Installs dependencies** via Homebrew (Zig compiler, libusb) — no system reboot needed
 3. **Clones and builds** padctl from source with `ReleaseSafe` optimization
-4. **Installs** the daemon, systemd service, udev rules, and reconnect scripts
-5. **Configures SteamOS atomic update preservation** (`/etc/atomic-update.conf.d/padctl.conf`) so udev rules survive SteamOS system updates
-6. **Enables user lingering** (`loginctl enable-linger`) so padctl runs seamlessly in Gaming Mode
+4. **Installs** the daemon, systemd service, udev rules, and reconnect scripts (falling back to `/var/usrlocal` if `/usr/local` is read-only)
+5. **Configures SteamOS atomic update preservation** (`/etc/atomic-update.conf.d/padctl.conf`) when installing on SteamOS, so udev rules, `modules-load.d`, the systemd user service, and `/etc/padctl/` survive SteamOS A/B updates
+6. **Enables user lingering** (`loginctl enable-linger`) so padctl starts on boot without a desktop login (including Gaming Mode)
 7. **Persists** the selected mapping as a device binding in `/etc/padctl/config.toml` (auto-applies on every boot)
 8. **Applies** the mapping to the current session
 9. **Verifies** the installation
 
-> **Tested on:** Bazzite (Fedora Atomic / ostree) and SteamOS (Steam Deck). For Steam Deck / Gaming Mode, lingering is enabled automatically so padctl starts on boot without needing a desktop login.
+> **Tested on:** Bazzite (Fedora Atomic / ostree) and SteamOS (Steam Deck). For Gaming Mode or headless boot, `bazzite-setup.sh` runs `sudo loginctl enable-linger $USER` automatically (or prints the command to run manually if it fails).
 
 Safe to re-run for updates — it rebuilds and reinstalls while preserving your mapping configs in `~/.config/padctl/mappings/`.
 
@@ -54,17 +54,19 @@ On immutable distros, `/usr` is a read-only filesystem overlay. The standard `pa
 
 The `padctl install --immutable` flag changes where system files are placed:
 
-| File | Standard (`/usr`) | Immutable (`--immutable`) |
+| File | Standard (`/usr`) | Immutable (`--immutable`, default `/usr/local`) |
 |------|-------------------|---------------------------|
-| Binaries | `/usr/bin/` | `/usr/local/bin/` |
+| Binaries | `/usr/bin/` | `/usr/local/bin/` (or `/var/usrlocal/bin/` with `--prefix /var/usrlocal`) |
 | Service file | `/usr/lib/systemd/user/` | `/etc/systemd/user/` |
 | Service drop-in | *(not created)* | `/etc/systemd/user/padctl.service.d/immutable.conf` |
 | udev rules | `/usr/lib/udev/rules.d/` | `/etc/udev/rules.d/` |
-| Device configs | `/usr/share/padctl/devices/` | `/usr/local/share/padctl/devices/` |
+| Kernel module load config | `/usr/lib/modules-load.d/padctl.conf` | `/etc/modules-load.d/padctl.conf` |
+| SteamOS update keep-list | *(not created)* | `/etc/atomic-update.conf.d/padctl.conf` *(SteamOS only)* |
+| Device configs | `/usr/share/padctl/devices/` | `/usr/local/share/padctl/devices/` (or `/var/usrlocal/share/padctl/devices/` with `--prefix /var/usrlocal`) |
 
 > `padctl-resume.service` was removed (issue #131-B); udev hotplug handles post-suspend reconnect.
 
-Files in `/etc/` persist across system updates on immutable distros.
+On ostree-based distros (such as Bazzite and Fedora Atomic), files in `/etc/` persist across system updates automatically. On SteamOS 3.6+, A/B updates reset unwhitelisted changes in `/etc/`, so `padctl install --immutable` writes `/etc/atomic-update.conf.d/padctl.conf` to preserve padctl's udev rules, `modules-load.d` entry, systemd user unit and drop-in, and `/etc/padctl/` configuration.
 
 ### The `immutable.conf` Drop-in
 
@@ -135,4 +137,6 @@ This copies your user mapping and config to `/etc/padctl/` via sudo, so the chan
 sudo padctl uninstall --immutable --prefix /usr/local --mapping vader5
 ```
 
-This removes all installed files including the `/etc/systemd/user/` service files and the specified mapping. User configs in `~/.config/padctl/` are never touched.
+If `bazzite-setup.sh` installed to `/var/usrlocal` (when `/usr/local` is read-only, such as on SteamOS), pass `--prefix /var/usrlocal` instead.
+
+This removes all installed files including the `/etc/systemd/user/` service files (and `immutable.conf` drop-in), `/etc/atomic-update.conf.d/padctl.conf`, and the specified mapping. User configs in `~/.config/padctl/` are never touched.

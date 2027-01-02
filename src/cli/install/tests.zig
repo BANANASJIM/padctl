@@ -607,15 +607,39 @@ test "install: detectImmutableOs returns .none on normal filesystem" {
     try testing.expectEqual(ImmutableKind.none, detectImmutableOs(allocator, root));
 }
 
+test "install: detectImmutableOs returns .steamos when atomic-update-keep.conf exists" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const root = try tmp.dir.realpathAlloc(allocator, ".");
+    defer allocator.free(root);
+
+    const rauc_dir = try std.fmt.allocPrint(allocator, "{s}/usr/lib/rauc", .{root});
+    defer allocator.free(rauc_dir);
+    try ensureDirAll(allocator, rauc_dir);
+    const keep_conf = try std.fmt.allocPrint(allocator, "{s}/atomic-update-keep.conf", .{rauc_dir});
+    defer allocator.free(keep_conf);
+    {
+        var f = try std.fs.createFileAbsolute(keep_conf, .{});
+        f.close();
+    }
+
+    try testing.expectEqual(ImmutableKind.steamos, detectImmutableOs(allocator, root));
+}
+
 test "install: shouldAbortForImmutable logic" {
     const testing = std.testing;
     // Immutable detected, no flags → abort
     try testing.expect(shouldAbortForImmutable(.ostree, .{}));
+    try testing.expect(shouldAbortForImmutable(.steamos, .{}));
     try testing.expect(shouldAbortForImmutable(.read_only_usr, .{}));
     // With --immutable → don't abort
     try testing.expect(!shouldAbortForImmutable(.ostree, .{ .immutable = true }));
+    try testing.expect(!shouldAbortForImmutable(.steamos, .{ .immutable = true }));
     // With --no-immutable → don't abort
     try testing.expect(!shouldAbortForImmutable(.ostree, .{ .no_immutable = true }));
+    try testing.expect(!shouldAbortForImmutable(.steamos, .{ .no_immutable = true }));
     // No immutable detected → don't abort
     try testing.expect(!shouldAbortForImmutable(.none, .{}));
 }
@@ -3597,10 +3621,421 @@ test "install: modules-load.d content includes uhid and uinput" {
     try testing.expect(std.mem.indexOf(u8, modules_load_content, "uinput") != null);
 }
 
-test "install: atomic-update.conf.d content includes udev and modules-load" {
+test "install: atomic-update.conf.d content preserves udev, modules-load, user service, and config" {
     const testing = std.testing;
     try testing.expect(std.mem.indexOf(u8, udev_mod.atomic_update_keep_content, "/etc/udev/rules.d/*padctl*.rules") != null);
     try testing.expect(std.mem.indexOf(u8, udev_mod.atomic_update_keep_content, "/etc/modules-load.d/padctl.conf") != null);
+    try testing.expect(std.mem.indexOf(u8, udev_mod.atomic_update_keep_content, "/etc/systemd/user/padctl.service\n") != null);
+    try testing.expect(std.mem.indexOf(u8, udev_mod.atomic_update_keep_content, "/etc/systemd/user/padctl.service.d/**") != null);
+    try testing.expect(std.mem.indexOf(u8, udev_mod.atomic_update_keep_content, "/etc/padctl/**") != null);
+}
+
+test "install: InstallPlan.compute derives write_steamos_atomic_update" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    const env = EnvSnapshot{
+        .uid = 0,
+        .sudo_user = null,
+        .sudo_uid = null,
+        .home = "/root",
+        .xdg_data_home = null,
+        .install_phase = null,
+        .destdir_env = null,
+    };
+
+    // Case 1: ostree-only root (Bazzite / Fedora Atomic) -> false
+    {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const staging = try tmp.dir.realpathAlloc(allocator, ".");
+        defer allocator.free(staging);
+        const run_dir = try std.fmt.allocPrint(allocator, "{s}/run", .{staging});
+        defer allocator.free(run_dir);
+        try ensureDirAll(allocator, run_dir);
+        const marker = try std.fmt.allocPrint(allocator, "{s}/run/ostree-booted", .{staging});
+        defer allocator.free(marker);
+        {
+            var f = try std.fs.createFileAbsolute(marker, .{});
+            f.close();
+        }
+
+        const plan = try InstallPlan.compute(allocator, .{
+            .prefix = "/usr/local",
+            .destdir = staging,
+            .immutable = true,
+            .user_service = false,
+        }, env);
+        defer plan.deinit(allocator);
+        try testing.expectEqual(ImmutableKind.ostree, plan.immutable_kind);
+        try testing.expect(plan.effective_immutable);
+        try testing.expect(!plan.write_steamos_atomic_update);
+    }
+
+    // Case 2: SteamOS /etc/atomic-update.conf.d present + immutable -> true
+    {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const staging = try tmp.dir.realpathAlloc(allocator, ".");
+        defer allocator.free(staging);
+        const conf_d = try std.fmt.allocPrint(allocator, "{s}/etc/atomic-update.conf.d", .{staging});
+        defer allocator.free(conf_d);
+        try ensureDirAll(allocator, conf_d);
+
+        const plan = try InstallPlan.compute(allocator, .{
+            .prefix = "/usr/local",
+            .destdir = staging,
+            .immutable = true,
+            .user_service = false,
+        }, env);
+        defer plan.deinit(allocator);
+        try testing.expect(plan.write_steamos_atomic_update);
+
+        // With --no-immutable (immutable = false) -> false
+        const non_imm = try InstallPlan.compute(allocator, .{
+            .prefix = "/usr",
+            .destdir = staging,
+            .immutable = false,
+            .no_immutable = true,
+            .user_service = false,
+        }, env);
+        defer non_imm.deinit(allocator);
+        try testing.expect(!non_imm.write_steamos_atomic_update);
+    }
+
+    // Case 3: SteamOS /usr/lib/rauc/atomic-update-keep.conf present -> auto-detected
+    {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const staging = try tmp.dir.realpathAlloc(allocator, ".");
+        defer allocator.free(staging);
+        const rauc_dir = try std.fmt.allocPrint(allocator, "{s}/usr/lib/rauc", .{staging});
+        defer allocator.free(rauc_dir);
+        try ensureDirAll(allocator, rauc_dir);
+        const keep_conf = try std.fmt.allocPrint(allocator, "{s}/atomic-update-keep.conf", .{rauc_dir});
+        defer allocator.free(keep_conf);
+        {
+            var f = try std.fs.createFileAbsolute(keep_conf, .{});
+            f.close();
+        }
+
+        // Auto-detection without explicit --immutable
+        const plan = try InstallPlan.compute(allocator, .{
+            .prefix = "/usr",
+            .destdir = staging,
+            .immutable = false,
+            .user_service = false,
+        }, env);
+        defer plan.deinit(allocator);
+        try testing.expectEqual(ImmutableKind.steamos, plan.immutable_kind);
+        try testing.expect(plan.effective_immutable);
+        try testing.expectEqualStrings("/usr/local", plan.prefix);
+        try testing.expect(plan.write_steamos_atomic_update);
+
+        // Explicit --no-immutable opts out of both immutable mode and atomic-update write
+        const opt_out = try InstallPlan.compute(allocator, .{
+            .prefix = "/usr",
+            .destdir = staging,
+            .immutable = false,
+            .no_immutable = true,
+            .user_service = false,
+        }, env);
+        defer opt_out.deinit(allocator);
+        try testing.expectEqual(ImmutableKind.steamos, opt_out.immutable_kind);
+        try testing.expect(!opt_out.effective_immutable);
+        try testing.expect(!opt_out.write_steamos_atomic_update);
+    }
+
+    // Case 4: Live mode (staging_mode = false, destdir = "") with injected root_prefix
+    // verifies SteamOS vs ostree derivation without touching real host `/`.
+    {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const fake_root = try tmp.dir.realpathAlloc(allocator, ".");
+        defer allocator.free(fake_root);
+        const conf_d = try std.fmt.allocPrint(allocator, "{s}/etc/atomic-update.conf.d", .{fake_root});
+        defer allocator.free(conf_d);
+        try ensureDirAll(allocator, conf_d);
+
+        var live_env = env;
+        live_env.root_prefix = fake_root;
+        const live_plan = try InstallPlan.compute(allocator, .{
+            .prefix = "/var/usrlocal",
+            .destdir = "",
+            .immutable = true,
+            .user_service = false,
+        }, live_env);
+        defer live_plan.deinit(allocator);
+        try testing.expect(!live_plan.staging_mode);
+        try testing.expect(live_plan.write_steamos_atomic_update);
+    }
+
+    // Case 5: Env-staged package build with empty destdir must not probe real host `/`.
+    {
+        var staged_env = env;
+        staged_env.install_phase = "package";
+        const staged_plan = try InstallPlan.compute(allocator, .{
+            .prefix = "/usr",
+            .destdir = "",
+            .immutable = false,
+            .user_service = false,
+        }, staged_env);
+        defer staged_plan.deinit(allocator);
+        try testing.expect(staged_plan.staging_mode);
+        try testing.expectEqual(ImmutableKind.none, staged_plan.immutable_kind);
+        try testing.expect(!staged_plan.write_steamos_atomic_update);
+    }
+}
+
+test "install: writes atomic-update.conf.d/padctl.conf only on immutable SteamOS staging" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    // SteamOS staging: /etc/atomic-update.conf.d exists -> writes padctl.conf (0644)
+    {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const staging = try tmp.dir.realpathAlloc(allocator, ".");
+        defer allocator.free(staging);
+        const conf_d = try std.fmt.allocPrint(allocator, "{s}/etc/atomic-update.conf.d", .{staging});
+        defer allocator.free(conf_d);
+        try ensureDirAll(allocator, conf_d);
+
+        var silencer = try SilencedStdout.begin();
+        defer silencer.end();
+        try run(allocator, .{
+            .prefix = "/usr/local",
+            .destdir = staging,
+            .immutable = true,
+            .user_service = false,
+            .no_enable = true,
+            .no_start = true,
+        });
+
+        const conf_path = try std.fmt.allocPrint(allocator, "{s}/padctl.conf", .{conf_d});
+        defer allocator.free(conf_path);
+        var f = try std.fs.openFileAbsolute(conf_path, .{});
+        defer f.close();
+        const stat = try f.stat();
+        try testing.expectEqual(@as(std.fs.File.Mode, 0o644), stat.mode & 0o777);
+        const written = try f.readToEndAlloc(allocator, 4096);
+        defer allocator.free(written);
+        try testing.expectEqualStrings(udev_mod.atomic_update_keep_content, written);
+    }
+
+    // Non-SteamOS immutable staging (ostree only): must NOT create /etc/atomic-update.conf.d
+    {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const staging = try tmp.dir.realpathAlloc(allocator, ".");
+        defer allocator.free(staging);
+        const run_dir = try std.fmt.allocPrint(allocator, "{s}/run", .{staging});
+        defer allocator.free(run_dir);
+        try ensureDirAll(allocator, run_dir);
+        const marker = try std.fmt.allocPrint(allocator, "{s}/run/ostree-booted", .{staging});
+        defer allocator.free(marker);
+        {
+            var f = try std.fs.createFileAbsolute(marker, .{});
+            f.close();
+        }
+
+        var silencer = try SilencedStdout.begin();
+        defer silencer.end();
+        try run(allocator, .{
+            .prefix = "/usr/local",
+            .destdir = staging,
+            .immutable = true,
+            .user_service = false,
+            .no_enable = true,
+            .no_start = true,
+        });
+
+        const conf_d = try std.fmt.allocPrint(allocator, "{s}/etc/atomic-update.conf.d", .{staging});
+        defer allocator.free(conf_d);
+        try testing.expectError(error.FileNotFound, std.fs.accessAbsolute(conf_d, .{}));
+    }
+}
+
+test "install: writeSteamOsAtomicUpdateConfig warns on dir or file failure and preserves existing file" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    // Sub-case A: directory creation blocked by a regular file at /etc/atomic-update.conf.d
+    {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const staging = try tmp.dir.realpathAlloc(allocator, ".");
+        defer allocator.free(staging);
+
+        const etc_dir = try std.fmt.allocPrint(allocator, "{s}/etc", .{staging});
+        defer allocator.free(etc_dir);
+        try ensureDirAll(allocator, etc_dir);
+        const blocker = try std.fmt.allocPrint(allocator, "{s}/etc/atomic-update.conf.d", .{staging});
+        defer allocator.free(blocker);
+        {
+            var f = try std.fs.createFileAbsolute(blocker, .{});
+            f.close();
+        }
+
+        const out_pipe = try std.posix.pipe();
+        defer std.posix.close(out_pipe[0]);
+        const err_pipe = try std.posix.pipe();
+        defer std.posix.close(err_pipe[0]);
+
+        const saved_out = try std.posix.dup(std.posix.STDOUT_FILENO);
+        const saved_err = try std.posix.dup(std.posix.STDERR_FILENO);
+        try std.posix.dup2(out_pipe[1], std.posix.STDOUT_FILENO);
+        try std.posix.dup2(err_pipe[1], std.posix.STDERR_FILENO);
+        std.posix.close(out_pipe[1]);
+        std.posix.close(err_pipe[1]);
+
+        {
+            defer {
+                std.posix.dup2(saved_out, std.posix.STDOUT_FILENO) catch {};
+                std.posix.dup2(saved_err, std.posix.STDERR_FILENO) catch {};
+                std.posix.close(saved_out);
+                std.posix.close(saved_err);
+            }
+            udev_mod.writeSteamOsAtomicUpdateConfig(allocator, staging);
+        }
+
+        var out_buf: [512]u8 = undefined;
+        const out_n = try std.posix.read(out_pipe[0], &out_buf);
+        var err_buf: [512]u8 = undefined;
+        const err_n = try std.posix.read(err_pipe[0], &err_buf);
+
+        try testing.expectEqual(@as(usize, 0), out_n);
+        try testing.expect(std.mem.indexOf(u8, err_buf[0..err_n], "warning: atomic-update.conf.d") != null);
+    }
+
+    // Sub-case B: temp-file write blocked by directory at padctl.conf.new -> warns,
+    // prints nothing to stdout, and leaves pre-existing padctl.conf intact.
+    {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const staging = try tmp.dir.realpathAlloc(allocator, ".");
+        defer allocator.free(staging);
+
+        const conf_d = try std.fmt.allocPrint(allocator, "{s}/etc/atomic-update.conf.d", .{staging});
+        defer allocator.free(conf_d);
+        try ensureDirAll(allocator, conf_d);
+
+        const existing_path = try std.fmt.allocPrint(allocator, "{s}/padctl.conf", .{conf_d});
+        defer allocator.free(existing_path);
+        {
+            var f = try std.fs.createFileAbsolute(existing_path, .{ .truncate = true });
+            defer f.close();
+            try f.writeAll("# existing-valid\n");
+        }
+        const tmp_blocker = try std.fmt.allocPrint(allocator, "{s}/padctl.conf.new", .{conf_d});
+        defer allocator.free(tmp_blocker);
+        try ensureDirAll(allocator, tmp_blocker);
+
+        const out_pipe = try std.posix.pipe();
+        defer std.posix.close(out_pipe[0]);
+        const err_pipe = try std.posix.pipe();
+        defer std.posix.close(err_pipe[0]);
+
+        const saved_out = try std.posix.dup(std.posix.STDOUT_FILENO);
+        const saved_err = try std.posix.dup(std.posix.STDERR_FILENO);
+        try std.posix.dup2(out_pipe[1], std.posix.STDOUT_FILENO);
+        try std.posix.dup2(err_pipe[1], std.posix.STDERR_FILENO);
+        std.posix.close(out_pipe[1]);
+        std.posix.close(err_pipe[1]);
+
+        {
+            defer {
+                std.posix.dup2(saved_out, std.posix.STDOUT_FILENO) catch {};
+                std.posix.dup2(saved_err, std.posix.STDERR_FILENO) catch {};
+                std.posix.close(saved_out);
+                std.posix.close(saved_err);
+            }
+            udev_mod.writeSteamOsAtomicUpdateConfig(allocator, staging);
+        }
+
+        var out_buf: [512]u8 = undefined;
+        const out_n = try std.posix.read(out_pipe[0], &out_buf);
+        var err_buf: [512]u8 = undefined;
+        const err_n = try std.posix.read(err_pipe[0], &err_buf);
+
+        try testing.expectEqual(@as(usize, 0), out_n);
+        try testing.expect(std.mem.indexOf(u8, err_buf[0..err_n], "warning: atomic-update.conf.d not written") != null);
+
+        var f = try std.fs.openFileAbsolute(existing_path, .{});
+        defer f.close();
+        const preserved = try f.readToEndAlloc(allocator, 256);
+        defer allocator.free(preserved);
+        try testing.expectEqualStrings("# existing-valid\n", preserved);
+    }
+}
+
+test "uninstall: removes /etc/systemd/user/padctl.service.d/immutable.conf and preserves custom drop-ins" {
+    const testing = std.testing;
+    const allocator = testing.allocator;
+
+    // Sub-case A: only immutable.conf exists -> both file and now-empty dir removed
+    {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const staging = try tmp.dir.realpathAlloc(allocator, ".");
+        defer allocator.free(staging);
+
+        const dropin_dir = try std.fmt.allocPrint(allocator, "{s}/etc/systemd/user/padctl.service.d", .{staging});
+        defer allocator.free(dropin_dir);
+        try ensureDirAll(allocator, dropin_dir);
+        const dropin = try std.fmt.allocPrint(allocator, "{s}/immutable.conf", .{dropin_dir});
+        defer allocator.free(dropin);
+        {
+            var f = try std.fs.createFileAbsolute(dropin, .{});
+            f.close();
+        }
+
+        var silencer = try SilencedStdout.begin();
+        defer silencer.end();
+        try uninstall(allocator, .{
+            .prefix = "/usr/local",
+            .destdir = staging,
+            .immutable = true,
+            .user_service = false,
+        });
+
+        try testing.expectError(error.FileNotFound, std.fs.accessAbsolute(dropin, .{}));
+        try testing.expectError(error.FileNotFound, std.fs.accessAbsolute(dropin_dir, .{}));
+    }
+
+    // Sub-case B: user custom.conf coexists -> immutable.conf removed, custom.conf preserved
+    {
+        var tmp = testing.tmpDir(.{});
+        defer tmp.cleanup();
+        const staging = try tmp.dir.realpathAlloc(allocator, ".");
+        defer allocator.free(staging);
+
+        const dropin_dir = try std.fmt.allocPrint(allocator, "{s}/etc/systemd/user/padctl.service.d", .{staging});
+        defer allocator.free(dropin_dir);
+        try ensureDirAll(allocator, dropin_dir);
+        const dropin = try std.fmt.allocPrint(allocator, "{s}/immutable.conf", .{dropin_dir});
+        defer allocator.free(dropin);
+        const custom = try std.fmt.allocPrint(allocator, "{s}/custom.conf", .{dropin_dir});
+        defer allocator.free(custom);
+        {
+            var f = try std.fs.createFileAbsolute(dropin, .{});
+            f.close();
+            var c = try std.fs.createFileAbsolute(custom, .{});
+            c.close();
+        }
+
+        var silencer = try SilencedStdout.begin();
+        defer silencer.end();
+        try uninstall(allocator, .{
+            .prefix = "/usr/local",
+            .destdir = staging,
+            .immutable = true,
+            .user_service = false,
+        });
+
+        try testing.expectError(error.FileNotFound, std.fs.accessAbsolute(dropin, .{}));
+        try std.fs.accessAbsolute(custom, .{});
+    }
 }
 
 test "uninstall: removes /lib/systemd/user/padctl.service on prefix=/usr" {

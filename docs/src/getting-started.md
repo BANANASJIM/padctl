@@ -170,7 +170,7 @@ To auto-start at boot without an active login session (headless setups, Steam De
 sudo loginctl enable-linger $USER
 ```
 
-> **Bazzite / Steam Deck:** linger behavior depends on the desktop session configuration. Auto-start at boot without login, and its interaction with game-mode auto-login, is not verified on these platforms.
+> **Bazzite / Steam Deck:** `scripts/bazzite-setup.sh` runs `sudo loginctl enable-linger $USER` automatically (with a warning and manual recovery command if it fails); see the [immutable install guide](immutable-install.md). On bare manual installs, linger behavior depends on the desktop session configuration.
 
 The service runs padctl in daemon mode, scanning all config directories (user, system, and builtin) with automatic hotplug support. udev rules grant access via `uaccess` — no `sudo` needed for the logged-in user.
 
