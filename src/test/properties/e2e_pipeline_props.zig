@@ -384,7 +384,7 @@ test "e2e pipeline: vader5 LM→KEY_I has no idle ghost aux events" {
     const idle = try m.apply(idle_delta, 16, 0);
     try aux_drt.compareDeterministicAux(&.{}, idle.aux.slice());
 
-    raw[11] = 0x10; // A changes while LM remains released.
+    raw[11] = 0x10; // Unmapped extended button bit and stick move while LM remains released.
     std.mem.writeInt(i16, raw[3..5], 2048, .little);
     const unrelated_delta = (try interp.processReport(1, &raw)) orelse return error.NoMatch;
     try testing.expectEqual(@as(u64, 0), (unrelated_delta.buttons orelse 0) & btnMask(.LM));
